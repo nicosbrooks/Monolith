@@ -15,6 +15,10 @@ import { admit, nextSeq, pad, type Stamp } from './envelope'
  * keys during pairing (the phone proves it read the QR code), replay or bounce back old frames (envelope.ts), or tell
  * much from frame sizes (small frames are padded). It can still see when devices are online and roughly how much they
  * send, and it can drop frames.
+ *
+ * The phone doesn't need to be online. Edits made while it's away wait in the relay's cloud cache (D1, 20 MB per pairing),
+ * sealed one record per entry, the latest edit of each record replacing the one before. When the phone connects it
+ * gets them first, saves them, and says so; the relay then deletes them.
  */
 
 /** `ck` is the pairing's key, kept so this page can use it but never read it back out. `key` is its raw form, from
@@ -81,6 +85,9 @@ const CAPS = ['files']
 /** How long a pairing code shown on screen can be answered. */
 const CODE_MS = 10 * 60_000
 
+/** The relay's cloud cache for one pairing: edits waiting for the phone. */
+export interface Held { n: number; bytes: number; max: number; full?: 'full' | 'big' | 'down' }
+
 interface PairingSession { url: string; state: 'waiting' | 'linked' | 'error'; phone?: string; error?: string; check?: string; lan?: boolean }
 /** What the device at the other end of a pairing said it can do. */
 export interface PeerInfo { caps: string[]; model?: string }
@@ -92,7 +99,10 @@ export const useLink = create<{
   lastSync?: number
   session: PairingSession | null
   open: boolean
-}>(() => ({ pairings: [], peers: {}, info: {}, session: null, open: false }))
+  /** Pairings have been read from storage, so `pairings` is the real list. */
+  ready: boolean
+  held: Record<string, Held>
+}>(() => ({ pairings: [], peers: {}, info: {}, session: null, open: false, ready: false, held: {} }))
 
 const conns = new Map<string, { ws: WebSocket; key: CryptoKey; retry: number }>()
 const roomURL = (room: string, relay = RELAY) => `${relay}/relay?room=${room}`
@@ -101,6 +111,7 @@ const TIMES = 'link-event-times'
 const TOMBS = 'link-tombstones'
 const SELF = 'link-device-id'
 const SEEN = 'link-seen'
+const UNSENT = 'link-unsent'
 const DAY = 86_400_000
 
 export function deviceName() {
@@ -141,6 +152,10 @@ export async function startLink() {
   await savePairings(pairings)
   ;((await get<[string, number][]>(TIMES)) || []).forEach(([id, t]) => eventTimes.set(id, t))
   tombstones = ((await get<Rec[]>(TOMBS)) || []).filter((t) => (t.deletedAt || 0) > Date.now() - 180 * DAY)
+  const u = await get<{ rooms: [string, string[]][]; stamps: [string, number][] }>(UNSENT)
+  u?.rooms.forEach(([room, ids]) => pairings.some((p) => p.room === room) && unsent.set(room, new Set(ids)))
+  u?.stamps.forEach(([id, t]) => stamps.set(id, t))
+  useLink.setState({ ready: true })
   pairings.forEach(connect)
   watchStore()
   // Relays and networks drop sockets that stay quiet. The relay answers "ping" itself, without waking the other device.
@@ -196,9 +211,25 @@ function attach(room: string, ws: WebSocket, key: CryptoKey) {
         // p: sent on arrival, with a snapshot right behind it, so the other side needn't answer with another one.
         await send(room, { t: 'hi', n: deviceName(), c: CAPS, p: 1 })
         await sendRecs(room, 'snap', await snapshot(room))
+        // The snapshot carries everything: nothing is waiting any more.
+        unsent.delete(room)
+        saveUnsent()
+      } else {
+        // Edits sent live just before the phone went may have gone nowhere: those wait in the cache too.
+        const owed = unsent.get(room) ?? new Set<string>()
+        for (const [id, at] of sentLive.get(room) ?? []) if (Date.now() - at < LIVE_DOUBT_MS) owed.add(id)
+        sentLive.delete(room)
+        if (owed.size) (unsent.set(room, owed), saveUnsent())
+        void deliver(room)
       }
       return
     }
+    if (data.relay === 'held') {
+      const h = { n: Number(data.n) || 0, bytes: Number(data.bytes) || 0, max: Number(data.max) || 0 }
+      useLink.setState((s) => ({ held: { ...s.held, [room]: { ...h, full: h.n ? s.held[room]?.full : undefined } } }))
+      return
+    }
+    if (data.relay === 'kept') return kept(room, String(data.k), !!data.ok, data.why as Held['full'])
     if (typeof data.c !== 'string') return
     let msg: Msg & Stamp
     try {
@@ -206,11 +237,17 @@ function attach(room: string, ws: WebSocket, key: CryptoKey) {
     } catch {
       return // not for us, or tampered with
     }
+    // Held in the cache for us by another device: say we have it once it's handled, so the relay can delete it.
+    // Never our own (they're for the phone), and a replay is still "had".
+    const heldId = typeof data.held === 'number' && msg.f !== self ? data.held : 0
     const r = room$(room)
-    if (admit(r.from, self, msg, r.strict) !== 'ok') return
-    if (msg.f && !r.strict) r.strict = true
-    if (msg.f) saveSeen()
-    void handle(room, msg)
+    const verdict = admit(r.from, self, msg, r.strict)
+    if (verdict === 'ok') {
+      if (msg.f && !r.strict) r.strict = true
+      if (msg.f) saveSeen()
+      await handle(room, msg)
+    }
+    if (heldId && verdict !== 'self') conns.get(room)?.ws.send(JSON.stringify({ took: heldId }))
   }
   ws.onopen = () => (conns.get(room)!.retry = 0)
   ws.onclose = () => {
@@ -332,7 +369,9 @@ export function cancelPairing() {
 }
 
 export async function unlink(room: string) {
-  await send(room, { t: 'bye' })
+  // A phone that's away gets the goodbye from the cache when it's back.
+  if ((useLink.getState().peers[room] ?? 0) > 0) await send(room, { t: 'bye' })
+  else await hold(room, { t: 'bye' }, 'bye')
   removePairing(room)
 }
 
@@ -343,9 +382,12 @@ function removePairing(room: string) {
   failAsks(room)
   seen.delete(room)
   saveSeen()
+  unsent.delete(room)
+  saveUnsent()
   useLink.setState((s) => {
     const { [room]: _, ...info } = s.info
-    return { info }
+    const { [room]: __, ...held } = s.held
+    return { info, held }
   })
   updateRemote()
   const left = useLink.getState().pairings.filter((p) => p.room !== room)
@@ -599,22 +641,136 @@ async function flushChanges() {
   const items = st.items.filter((i) => synced(i) && changed(i))
   const events = st.events.filter(changed)
   const tasks = st.tasks.filter(changed)
-  tasks.forEach((t) => known.set(t.id, sig(t)))
   // Pinning doesn't move an item's edit time here; send it as a fresh edit so it still wins on the phone.
-  const unstamped = new Set(items.filter((i) => known.get(i.id)?.includes(`"updatedAt":${i.updatedAt}`)).map((i) => i.id))
+  items.forEach((i) => known.get(i.id)?.includes(`"updatedAt":${i.updatedAt}`) && stamps.set(i.id, now))
   items.forEach((i) => known.set(i.id, sig(i)))
+  tasks.forEach((t) => known.set(t.id, sig(t)))
   events.forEach((e) => (known.set(e.id, sig(e)), eventTimes.set(e.id, now)))
   if (events.length) saveMemory()
-  const rest = [...events.map((e) => evRec(e, now)), ...tasks.map(taskRec), ...fresh.splice(0)]
-  // Each device gets records in the form it takes: references, or pictures embedded. Built once per form.
-  const forms = new Map<boolean, Promise<Rec[]>>()
-  const recsFor = (inline: boolean) => {
-    let f = forms.get(inline)
-    if (!f) forms.set(inline, (f = Promise.all(items.map((i) => toRec(i, inline))).then((rs) => [...rs.map((r) => (unstamped.has(r.id) ? { ...r, updatedAt: now } : r)), ...rest])))
-    return f
+  const ids = [...items, ...events, ...tasks, ...fresh.splice(0)].map((x) => x.id)
+  if (!ids.length) return
+  // Every pairing is owed these until its phone has them, live or from the cache.
+  for (const p of pairings) {
+    let set = unsent.get(p.room)
+    if (!set) unsent.set(p.room, (set = new Set()))
+    ids.forEach((id) => set.add(id))
   }
-  if (!items.length && !rest.length) return
-  for (const p of pairings) void recsFor(!takesFiles(p.room)).then((recs) => sendRecs(p.room, 'put', recs))
+  saveUnsent()
+  for (const p of pairings) void deliver(p.room)
+}
+
+// ─── Unsent edits, and the cloud cache ──────────────────────────────────────
+
+/** Per pairing, records changed here that its phone hasn't got yet. Kept across reloads. */
+const unsent = new Map<string, Set<string>>()
+/** Edit times to send instead of the record's own (changes, like pinning, that don't move updatedAt). */
+const stamps = new Map<string, number>()
+/** Per pairing, the record each cache tag stands for, while the relay is storing it. */
+const holding = new Map<string, Map<string, string>>()
+let unsentTimer = 0
+const saveUnsent = () => {
+  clearTimeout(unsentTimer)
+  // An edit time is only needed until every phone has that edit.
+  for (const id of stamps.keys()) if (![...unsent.values()].some((ids) => ids.has(id))) stamps.delete(id)
+  unsentTimer = window.setTimeout(() => void set(UNSENT, { rooms: [...unsent].map(([r, ids]) => [r, [...ids]]), stamps: [...stamps] }), 400)
+}
+
+/** One record as it travels, built from what's here now: the item, event or task, or its tombstone. */
+async function recById(id: string, inline: boolean): Promise<Rec | null> {
+  const st = useStore.getState()
+  const i = st.items.find((x) => x.id === id)
+  let r: Rec | null = null
+  if (i) r = synced(i) ? await toRec(i, inline) : null
+  else {
+    const e = st.events.find((x) => x.id === id)
+    const t = e ? undefined : st.tasks.find((x) => x.id === id)
+    r = e ? evRec(e, eventTimes.get(e.id) || Date.now()) : t ? taskRec(t) : tombstones.find((x) => x.id === id) || null
+  }
+  const at = stamps.get(id)
+  return r && at && at > r.updatedAt ? { ...r, updatedAt: at } : r
+}
+
+/** Per pairing, records sent live and when. Nothing confirms a live frame arrived, so if the phone is seen leaving
+ *  soon after, they're held for it as well. */
+const sentLive = new Map<string, Map<string, number>>()
+const LIVE_DOUBT_MS = 60_000
+
+/** Rooms being delivered to now, and whether more came in meanwhile (then it runs once more after). */
+const delivering = new Map<string, boolean>()
+
+/** Gets what a pairing's phone is owed to it: straight to it when it's online, otherwise into the cloud cache. */
+async function deliver(room: string) {
+  if (delivering.has(room)) return void delivering.set(room, true)
+  delivering.set(room, false)
+  try {
+    await deliverNow(room)
+  } finally {
+    const again = delivering.get(room)
+    delivering.delete(room)
+    if (again) void deliver(room)
+  }
+}
+
+async function deliverNow(room: string) {
+  const ids = unsent.get(room)
+  const c = conns.get(room)
+  if (!ids?.size || c?.ws.readyState !== WebSocket.OPEN) return
+  const live = (useLink.getState().peers[room] ?? 0) > 0
+  const list = [...ids]
+  // The cache can't fetch files from this browser later: pictures go in embedded.
+  const recs = (await Promise.all(list.map((id) => recById(id, live ? !takesFiles(room) : true)))).filter((r): r is Rec => !!r)
+  if (live) {
+    await sendRecs(room, 'put', recs)
+    let m = sentLive.get(room)
+    if (!m) sentLive.set(room, (m = new Map()))
+    const now = Date.now()
+    for (const [id, at] of m) if (now - at > LIVE_DOUBT_MS) m.delete(id)
+    list.forEach((id) => (ids.delete(id), m.set(id, now)))
+    saveUnsent()
+    return
+  }
+  for (const r of recs) await hold(room, { t: 'put', recs: [r] }, await tagOf(room, r.id), r.id)
+  // Ids with nothing to send (an item that moved to a connected folder) aren't owed any more.
+  list.forEach((id) => recs.some((r) => r.id === id) || ids.delete(id))
+}
+
+/** The cache entry's name for a record: opaque to the relay, the same each time, so a newer edit replaces the older. */
+async function tagOf(room: string, id: string) {
+  return b64u.encode(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${room}:${id}`))).slice(0, 32)
+}
+
+/** Seals a message and asks the relay to keep it for the phone. */
+async function hold(room: string, msg: Msg, k: string, id?: string) {
+  const c = conns.get(room)
+  if (c?.ws.readyState !== WebSocket.OPEN) return false
+  seq = nextSeq(seq)
+  if (id) {
+    let m = holding.get(room)
+    if (!m) holding.set(room, (m = new Map()))
+    m.set(k, id)
+  }
+  c.ws.send(JSON.stringify({ hold: await seal(c.key, pad({ ...msg, f: self, q: seq })), k }))
+  return true
+}
+
+/** The relay stored a held record (it's off the list), or couldn't (it stays, for next time or for the phone). */
+function kept(room: string, k: string, ok: boolean, why?: Held['full']) {
+  const id = holding.get(room)?.get(k)
+  holding.get(room)?.delete(k)
+  if (ok) {
+    if (id) (unsent.get(room)?.delete(id), saveUnsent())
+    return
+  }
+  const was = useLink.getState().held[room]?.full
+  useLink.setState((s) => ({ held: { ...s.held, [room]: { ...(s.held[room] || { n: 0, bytes: 0, max: 0 }), full: why || 'full' } } }))
+  if (was !== why && why !== 'big') heldProblem(why)
+}
+
+/** Says once when the cache stops taking edits. Lazy, so the toast's code isn't part of this module's start. */
+function heldProblem(why?: Held['full']) {
+  void import('../components/Toast').then(({ toast }) =>
+    toast(why === 'down' ? 'Couldn’t save to the cloud cache. Your edits are safe here and will sync when your phone is online.' : 'Your cloud cache is full. Open Monolith on your phone to sync, and the space comes back.'),
+  )
 }
 
 // ─── Files: swapped by hash, sealed like everything else ────────────────────

@@ -64,9 +64,9 @@ Fonts are bundled, so the app makes no third-party requests on load. When a Gemm
 
 ## Phone sync
 
-Your iPhone is the hub. In the browser, click the phone icon in the sidebar (or Settings → Your phone) and scan the code with the iPhone camera, or in Monolith → Settings → Link a computer. Notes, docs, lectures (transcripts) and events then sync both ways, newest edit wins.
+Your iPhone is the hub, and linking it is how you sign in. A browser with no linked phone opens on **Sign in with your phone**: scan the code with the iPhone camera, or in Monolith → Settings → Link a computer, and check both screens show the same six digits. There's no account or password. Notes, docs, lectures (transcripts), events and tasks then sync both ways, newest edit wins. Unlinking the last phone signs the browser out (its work stays in the browser).
 
-Devices never connect to each other directly. Each opens an outgoing connection to a small relay, so they work on any network: no shared Wi‑Fi, VPN or port forwarding. Everything is end-to-end encrypted (P-256 key exchange from the QR code, AES-GCM). The relay only forwards sealed messages and stores nothing.
+Devices never connect to each other directly. Each opens an outgoing connection to a small relay, so they work on any network: no shared Wi‑Fi, VPN or port forwarding. Everything is end-to-end encrypted (P-256 key exchange from the QR code, AES-GCM). The relay forwards sealed messages. When the phone is offline, edits made in the browser wait in the relay's **cloud cache** (Cloudflare D1, 20 MB per linked browser, still sealed: Cloudflare can't read them). When the phone comes back it gets them first, saves them, and confirms, and the cache deletes them. Anything not collected in 30 days is dropped.
 
 - **Hosted relay:** `relay/` is a Cloudflare Worker (free plan is enough). Deploy it once with `cd relay && npm install && npx wrangler login && npm run deploy`, check it with `npm run smoke -- <url>`, then put the URL in `.env.local` as `VITE_RELAY_URL=https://monolith-relay.<you>.workers.dev`. Step-by-step setup and options are in [relay/README.md](relay/README.md).
 - **Development:** without `VITE_RELAY_URL`, the dev server's built-in relay (`server/relay.ts`) is used. Only a simulator on this Mac can reach it; open the pairing link in the simulator with `xcrun simctl openurl booted '<link>'`.

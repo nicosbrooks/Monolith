@@ -11,7 +11,7 @@ import { openBackup } from '../lib/backup'
  * While setup or the lock screen is up, the app behind it is `inert`: no Tab, clicks or screen reader can reach it.
  * The backup dialog stays usable (setup links to "Restore from a backup").
  */
-function useInertBehind(ref: React.RefObject<HTMLDivElement | null>) {
+export function useInertBehind(ref: React.RefObject<HTMLDivElement | null>) {
   useEffect(() => {
     const me = ref.current
     const behind = [...(me?.parentElement?.children ?? [])].filter((el) => el !== me && !el.querySelector('.bk') && !el.classList.contains('bk-overlay') && !el.classList.contains('toaster'))

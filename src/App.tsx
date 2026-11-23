@@ -16,6 +16,7 @@ import { useNavigationHistory } from './lib/navigation'
 import { startLink, useLink } from './link/link'
 import { PhoneDocList, TabBar } from './components/Phone'
 import { Setup, Unlock } from './components/Setup'
+import { SignIn, signInSkipped } from './components/SignIn'
 import { BackupDialog } from './components/BackupDialog'
 import { startRecording } from './lib/recordNext'
 import { FileViewer } from './components/FileViewer'
@@ -79,6 +80,13 @@ export default function App() {
   const settings = useStore((s) => s.settings)
   const vault = useVault((s) => s.state)
   const setupOpen = useStore((s) => s.setupOpen)
+  // No linked phone: signing in comes first. It stays up after linking until Continue, so the codes can be compared.
+  const needSignIn = useLink((s) => s.ready && !s.pairings.length) && !signInSkipped()
+  const [signingIn, setSigningIn] = useState(false)
+  if (needSignIn && !signingIn) setSigningIn(true)
+  useEffect(() => {
+    if (signingIn) useLink.setState({ open: false })
+  }, [signingIn])
   const side = useSidePane()
   const sideItem = useStore((s) => (side.id ? s.items.find((i) => i.id === side.id && !i.deletedAt) : undefined))
 
@@ -232,7 +240,7 @@ export default function App() {
         {linkSeen && <LinkDialog />}
         {historySeen && <HistoryDialog />}
       </Suspense>
-      {(settings.setupAt === null || setupOpen !== false) && <Setup />}
+      {signingIn ? <SignIn onDone={() => setSigningIn(false)} /> : (settings.setupAt === null || setupOpen !== false) && <Setup />}
       <BackupDialog />
       <Overlays />
       <FileViewer />

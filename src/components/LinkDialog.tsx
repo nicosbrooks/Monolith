@@ -3,7 +3,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import QRCode from 'qrcode'
 import { Check, Copy, Smartphone, X } from 'lucide-react'
 import { formatDistanceToNowStrict } from 'date-fns'
-import { beginPairing, cancelPairing, localRelay, unlink, useLink } from '../link/link'
+import { beginPairing, cancelPairing, localRelay, unlink, useLink, type Held } from '../link/link'
+import { APP_NAME } from '../brand'
 import { confirmDialog } from './Overlays'
 import { toast } from './Toast'
 
@@ -44,6 +45,7 @@ function LinkBody() {
   const session = useLink((s) => s.session)
   const peers = useLink((s) => s.peers)
   const lastSync = useLink((s) => s.lastSync)
+  const held = useLink((s) => s.held)
   const [svg, setSvg] = useState('')
 
   // Show the QR straight away when nothing is linked yet.
@@ -93,7 +95,7 @@ function LinkBody() {
           <div>
             <b>Linked to {session.phone}</b>
             {session.check && <p className="link-check">Your phone shows <b>{session.check}</b> too. If it doesn’t, unlink it.</p>}
-            <p className="muted small">Only these two devices hold the key. The relay passes sealed boxes it can’t open.</p>
+            <p className="muted small">Only these two devices hold the key. The relay passes sealed boxes it can’t open, and keeps them only until your phone has them.</p>
           </div>
         </motion.div>
       )}
@@ -112,10 +114,11 @@ function LinkBody() {
                     {on && lastSync ? ` · synced ${formatDistanceToNowStrict(lastSync, { addSuffix: true })}` : ''}
                     {p.check ? ` · code ${p.check}` : ''}
                   </small>
+                  <HeldLine h={held[p.room]} />
                 </span>
                 <button
                   className="btn sm"
-                  onClick={async () => (await confirmDialog({ title: `Unlink ${p.name}?`, body: 'This browser stops syncing with it. Nothing is deleted on either device.', confirm: 'Unlink' })) && unlink(p.room)}
+                  onClick={async () => (await confirmDialog({ title: `Unlink ${p.name}?`, body: pairings.length === 1 ? 'This signs you out here. Nothing is deleted on either device, and edits not yet on your phone stay in this browser.' : 'This browser stops syncing with it. Nothing is deleted on either device.', confirm: pairings.length === 1 ? 'Unlink and sign out' : 'Unlink' })) && unlink(p.room)}
                 >
                   Unlink
                 </button>
@@ -126,6 +129,21 @@ function LinkBody() {
         <button className="btn sm" style={{ marginTop: 12 }} onClick={beginPairing}><Smartphone size={14} /> Link another phone</button>
       </section>
     </>
+  )
+}
+
+const mb = (n: number) => (n < 100_000 ? `${Math.max(1, Math.round(n / 1000))} KB` : `${(n / 1_048_576).toFixed(1)} MB`)
+
+/** The cloud cache: edits made here that wait, sealed, for the phone to collect them. */
+function HeldLine({ h }: { h?: Held }) {
+  if (!h || (!h.n && !h.full)) return null
+  if (h.full === 'full') return <small className="held-line warn">Cloud cache full ({mb(h.bytes)} of {mb(h.max)}). Open {APP_NAME} on your phone to make room.</small>
+  if (h.full === 'down') return <small className="held-line warn">The cloud cache isn’t answering. Edits stay here until your phone is online.</small>
+  return (
+    <small className="held-line">
+      {h.n} {h.n === 1 ? 'edit waits' : 'edits wait'} in the cloud cache for your phone · {mb(h.bytes)} of {mb(h.max)}
+      <i style={{ width: `${Math.min(100, (h.bytes / (h.max || 1)) * 100)}%` }} aria-hidden="true" />
+    </small>
   )
 }
 

@@ -717,3 +717,15 @@ via `CSSearchableIndex`, rebuilt on background. All route through `Router.shared
 
 Not checked: Siri phrases and Spotlight results on a device (the simulator showed the quick actions and Continue
 opening the doc); pairing a real phone over Wi-Fi to the dev server (the phone was unplugged); haptics only on a device.
+
+## Sign in with the phone, and the cloud cache (Nov 22)
+
+The user wants the website to open on a sign-in, and edits made online to wait in Cloudflare until the phone is back. Email sign-in was discussed and **dropped for now** ("app only right now via QR code"). They asked for a **dedicated Cloudflare storage product with a free tier**: D1 (KV's free plan allows 1,000 writes a day; R2 can't cheaply sum a pairing's size).
+
+- **Web sign-in** (`src/components/SignIn.tsx`, `.si-*` in `soft.css`): shown by `App.tsx` while `useLink.ready && !pairings.length`, before Setup. It stays after linking until Continue, so the six digits can be compared. Phone browsers get "Open in Monolith". Unlinking the last phone signs out (data stays). Playwright skips the gate (`navigator.webdriver`) unless `localStorage['monolith-signin']` is set.
+- **Cloud cache** (`relay/src/index.ts`, D1 binding `CACHE`, `relay/migrations/0001_held.sql`; dev twin in memory in `server/relay.ts`). Protocol is in relay/README.md: `hold` / `kept` / `held` / `took`. 20 MB per room (= per linked browser, since there are no accounts), 2 MB per record (D1 row limit), 30 days, cron `17 4 * * *`. A joining socket isn't "live" until it has had the backlog, and it's told who's here only after it has, so newer frames can't overtake held ones (the phone drops older `q`).
+- **Web** (`src/link/link.ts`): `unsent` (per room, persisted as `link-unsent`) replaces "send and forget". `deliver()` sends live when the phone is there, otherwise holds each record, pictures embedded. A snapshot on arrival clears it. Edits sent live in the minute before the phone is seen leaving are held as well, because nothing confirms a live frame. An unlink with the phone away holds the `bye`.
+- **iPhone** (`Linker.got`): frames with `held` are applied, then acknowledged with `{"took":id}` (a `bye` first). Builds for the simulator; **not run on a device or the simulator against the cache.**
+- **Tests:** `tests/e2e/link.spec.ts` covers the new path: gate → link → phone offline → edit held sealed → phone back gets it first → took → empty → unlink signs out. It passed 12 of 12 runs in parallel. `relay/test/smoke.mjs` has a cache check; all 12 checks passed against `wrangler dev` with local D1. The full e2e suite (34 tests) and `npm run check` pass.
+- **Before deploying (the user's to do):** `npx wrangler d1 create monolith-cache`, paste the id into `wrangler.toml` (and a staging one), `npx wrangler d1 migrations apply monolith-cache --remote`, `npm run deploy`, then `npm run smoke -- <url>`. The old phone build still works but never acknowledges, so held edits sit until they expire; ship the iOS update together.
+- **Not done:** the cache only flows browser → phone. Phone edits reach a browser only when both are online. Two browsers on one phone each have their own 20 MB.

@@ -312,8 +312,24 @@ final class Linker {
         guard let box = obj["c"] as? String, let key = conns[room]?.key,
               let plain = try? LinkCrypto.open(box, key: key),
               let msg = try? JSONDecoder().decode(Msg.self, from: plain) else { return } // not for us, or tampered with
+        // Held for this phone in the relay's cloud cache while it was away (edits from a computer). Once it's handled
+        // (and saved), say so, and the relay deletes it. A replay is still "had"; our own frames aren't ours to clear.
+        let held = (obj["held"] as? NSNumber)?.int64Value
         var s = seen[room] ?? Seen()
-        guard Envelope.admit(&s.from, me: me, f: msg.f, q: msg.q, strict: s.strict) == .ok else { return }
+        let verdict = Envelope.admit(&s.from, me: me, f: msg.f, q: msg.q, strict: s.strict)
+        // A goodbye closes the room, so it's acknowledged first; everything else only once it's applied and saved.
+        let ack = verdict != .own ? held : nil
+        if let ack, msg.t == "bye" { took(room, ack) }
+        if verdict == .ok { handle(room, msg, &s) }
+        if let ack, msg.t != "bye" { took(room, ack) }
+    }
+
+    /// Tells the relay this phone has the cache's frames up to `id`, so it can delete them.
+    private func took(_ room: String, _ id: Int64) {
+        conns[room]?.task.send(.string("{\"took\":\(id)}")) { _ in }
+    }
+
+    private func handle(_ room: String, _ msg: Msg, _ s: inout Seen) {
         if msg.f != nil { s.strict = true; seenDirty = true }
         seen[room] = s
         switch msg.t {

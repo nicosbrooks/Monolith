@@ -151,6 +151,51 @@ await check('pairs through the relay; what it passes on is sealed', async () => 
   return back.recs[0].title === 'Private thoughts' ? '' : 'came back different'
 })
 
+// The cloud cache: a browser leaves sealed edits for a phone that's offline; the phone gets them first when it joins,
+// says it has them, and they're gone.
+await check('holds sealed edits for an offline phone, hands them over first, then deletes them', async () => {
+  const url = `${ws}/relay?room=${randomBytes(16).toString('base64url')}`
+  const msg = (d) => (typeof d === 'string' && d.startsWith('{') ? JSON.parse(d) : {})
+  const browser = device(url)
+  await browser.opened
+  await browser.peers(1)
+  const one = randomBytes(300).toString('base64url')
+  const two = randomBytes(300).toString('base64url')
+  const newer = randomBytes(300).toString('base64url')
+  browser.sock.send(JSON.stringify({ hold: one, k: 'rec-a' }))
+  await browser.next((d) => msg(d).relay === 'kept' && msg(d).k === 'rec-a' && msg(d).ok)
+  browser.sock.send(JSON.stringify({ hold: two, k: 'rec-b' }))
+  await browser.next((d) => msg(d).relay === 'kept' && msg(d).k === 'rec-b' && msg(d).ok)
+  // A newer edit of the same record replaces the older one.
+  browser.sock.send(JSON.stringify({ hold: newer, k: 'rec-a' }))
+  await browser.next((d) => msg(d).relay === 'kept' && msg(d).k === 'rec-a' && msg(d).ok)
+  await browser.next((d) => msg(d).relay === 'held' && msg(d).n === 2)
+  // Too big for the cache: refused, not stored.
+  browser.sock.send(JSON.stringify({ hold: 'x'.repeat(2_000_000), k: 'rec-big' }))
+  const big = msg(await browser.next((d) => msg(d).relay === 'kept' && msg(d).k === 'rec-big'))
+  if (big.ok) return 'stored a frame over the 2 MB row limit'
+
+  const phone = device(url)
+  await phone.opened
+  const first = msg(await phone.next((d) => typeof msg(d).held === 'number'))
+  const second = msg(await phone.next((d) => typeof msg(d).held === 'number'))
+  if (first.c !== two || second.c !== newer) return 'held frames came back wrong or out of order'
+  const usage = msg(await phone.next((d) => msg(d).relay === 'held'))
+  if (usage.n !== 2 || usage.max !== 20 * 1024 * 1024) return `unexpected usage ${JSON.stringify(usage)}`
+  await phone.peers(2)
+  phone.sock.send(JSON.stringify({ took: second.held }))
+  await browser.next((d) => msg(d).relay === 'held' && msg(d).n === 0)
+  phone.sock.close()
+  await browser.peers(1)
+  // A phone joining again gets nothing: the cache is empty.
+  const again = device(url)
+  await again.opened
+  const after = msg(await again.next((d) => msg(d).relay === 'held'))
+  browser.sock.close()
+  again.sock.close()
+  return after.n === 0 ? '' : 'the cache still held frames after the phone took them'
+})
+
 // The hosted relay cuts off a device that floods a room (relay/src/index.ts). The dev relay doesn't, so this one only
 // says what it saw.
 await check('cuts off a device that floods a room', async () => {

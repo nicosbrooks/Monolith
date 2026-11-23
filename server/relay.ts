@@ -9,7 +9,11 @@ import { serveLocalModels } from './models.ts'
 /**
  * Sync relay: passes messages between a user's linked devices (phone ↔ browsers).
  * Everything except the presence count is end-to-end encrypted by the devices with a key agreed through
- * the pairing QR code, so this server can't read notes. It stores nothing; devices catch up when they reconnect.
+ * the pairing QR code, so this server can't read notes.
+ *
+ * The cloud cache, as relay/ keeps it in D1 (same protocol, see relay/src/index.ts): sealed frames held for a phone
+ * that's offline, 20 MB per room, handed over first when it joins and deleted once it says it has them. Here it's in
+ * memory, so it lasts as long as the dev server.
  *
  * ws(s)://<host>/relay?room=<id>   ·  room ids are random 128-bit values chosen at pairing time.
  *
@@ -18,9 +22,20 @@ import { serveLocalModels } from './models.ts'
  */
 const MAX_PEERS = 8
 const MAX_FRAME = 8 * 1024 * 1024
+const QUOTA = 20 * 1024 * 1024
+const MAX_HELD = 1_900_000
+const TAG = /^[A-Za-z0-9_-]{1,64}$/
+type Held = { id: number; k: string; c: string }
 
 export function relay(): Plugin {
   const rooms = new Map<string, Set<WebSocket>>()
+  const held = new Map<string, Held[]>()
+  let nextId = 1
+  const usage = (room: string) => {
+    const list = held.get(room) || []
+    return JSON.stringify({ relay: 'held', n: list.length, bytes: list.reduce((a, h) => a + h.c.length, 0), max: QUOTA })
+  }
+  const tell = (room: string, msg: string) => rooms.get(room)?.forEach((p) => p.readyState === p.OPEN && p.send(msg))
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME })
 
   const presence = (room: string) => {
@@ -34,6 +49,9 @@ export function relay(): Plugin {
     const peers = rooms.get(room) ?? new Set<WebSocket>()
     if (peers.size >= MAX_PEERS) return ws.close(1008, 'room full')
     rooms.set(room, peers)
+    // What's held comes first, before this device hears who's here.
+    for (const h of held.get(room) || []) ws.send(JSON.stringify({ c: h.c, held: h.id }))
+    ws.send(usage(room))
     peers.add(ws)
     presence(room)
     let alive = true
@@ -46,6 +64,34 @@ export function relay(): Plugin {
     ws.on('message', (data, binary) => {
       // Keepalive from a browser, answered here so it never wakes the other device.
       if (!binary && (data as Buffer).length === 4 && data.toString() === 'ping') return ws.send('pong')
+      const text = binary ? '' : data.toString()
+      if (text.startsWith('{"hold"') || text.startsWith('{"took"')) {
+        let m: { hold?: unknown; k?: unknown; took?: unknown }
+        try {
+          m = JSON.parse(text)
+        } catch {
+          return
+        }
+        const list = held.get(room) || []
+        if (typeof m.hold === 'string' && typeof m.k === 'string' && TAG.test(m.k)) {
+          const { hold: c, k } = m as { hold: string; k: string }
+          const rest = list.filter((h) => h.k !== k)
+          const used = rest.reduce((a, h) => a + h.c.length, 0)
+          if (c.length > MAX_HELD || used + c.length > QUOTA) return ws.send(JSON.stringify({ relay: 'kept', k, ok: false, why: c.length > MAX_HELD ? 'big' : 'full' }))
+          const h = { id: nextId++, k, c }
+          held.set(room, [...rest, h])
+          ws.send(JSON.stringify({ relay: 'kept', k, ok: true }))
+          peers.forEach((p) => p !== ws && p.readyState === p.OPEN && p.send(JSON.stringify({ c, held: h.id })))
+          tell(room, usage(room))
+        } else if (typeof m.took === 'number') {
+          const upto = m.took
+          const left = list.filter((h) => h.id > upto)
+          if (left.length) held.set(room, left)
+          else held.delete(room)
+          tell(room, usage(room))
+        }
+        return
+      }
       peers.forEach((p) => p !== ws && p.readyState === p.OPEN && p.send(data, { binary }))
     })
     ws.on('close', () => {

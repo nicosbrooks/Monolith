@@ -319,6 +319,13 @@ Location and Weather, as switches with one line each saying what they give the a
 ### Recently Deleted (`TrashView.tsx`)
 One page, like Tasks: **Docs and recordings**, newest first, "Doc · deleted 5 minutes ago", a **Restore** button on every row, Delete forever in the row's ··· menu (always confirmed). Clicking the title previews it, with Back and Restore in its header. "Empty" next to the heading deletes them all forever, after asking. Checked-off tasks are not here: they fold under Tasks › Done.
 
+### Sign in (`.si-*` on the setup card, `src/components/SignIn.tsx`)
+- Signing in on the web is linking the phone. A browser with no linked phone shows only this: the logo, "Sign in with your phone", one line on where the work lives, the QR code on white, "Waiting for your phone…", two numbered steps and a quiet Copy link. No account, email or password.
+- On a phone's own browser the QR code is replaced by **Open in Monolith** (the pairing link opens the app).
+- After linking it stays up with a tick, "Signed in with <phone>", the six-digit code in mono, and **Continue**, so the codes can be compared. First-time setup follows.
+- Unlinking the last phone asks "Unlink and sign out", then returns here. Nothing is deleted.
+- Your devices shows the cloud cache under an offline phone: "N edits wait in the cloud cache for your phone · 1.2 MB of 20.0 MB" with a 2px bar; red text when it's full or unreachable.
+
 ### First-time setup (`.su-*`, `src/components/Setup.tsx`; iOS `SetupView` in `Setup.swift`)
 Two short steps on one calm card (web) or full screen (iOS), with a step indicator of two short bars and a back button on step 2.
 1. **Name.** "Welcome to Monolith", one line about the app, "What should we call you?", and "Used in greetings. Leave it blank if you'd rather not." Continue works with it empty.

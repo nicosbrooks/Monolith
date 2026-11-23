@@ -5458,3 +5458,101 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Sign in: the phone's QR code, before anything else (SignIn.tsx). Uses the setup card. ── */
+.si-card {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  padding: 28px 28px 24px;
+}
+.si .su-logo {
+  margin-bottom: 18px;
+}
+.si h1 + p {
+  max-width: 36ch;
+}
+.si-qr {
+  width: 232px;
+  height: 232px;
+  padding: 16px;
+  border-radius: 20px;
+  background: #fff;
+}
+.si-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.si-wait {
+  margin: 16px 0 0;
+  color: var(--text-2);
+  font-size: 14px;
+}
+.si-steps {
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: si;
+  display: grid;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.si-steps li::before {
+  counter-increment: si;
+  content: counter(si) '. ';
+  color: var(--text-3);
+}
+.si .su-hint {
+  margin-top: 12px;
+}
+.si-copy {
+  margin-top: 14px;
+}
+.si-open {
+  margin-top: 4px;
+  text-decoration: none;
+}
+.si-linked {
+  display: grid;
+  justify-items: center;
+  gap: 0;
+}
+.si-tick {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 14px;
+  border-radius: 50%;
+  background: var(--raised-fill-2);
+}
+.si-code {
+  font-family: var(--mono);
+  color: var(--text);
+  letter-spacing: 0.04em;
+}
+.si-linked .btn {
+  min-width: 160px;
+}
+.held-line {
+  position: relative;
+  display: block;
+  margin-top: 4px;
+  padding-bottom: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.held-line i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-3);
+}
+.held-line.warn {
+  color: var(--danger);
+}

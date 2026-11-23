@@ -31,6 +31,21 @@ class_name = "Room"
 tag = "v1"
 new_sqlite_classes = ["Room"]
 
+# The cloud cache (D1, free plan: 5 GB, 100,000 row writes a day). Holds sealed edits a browser made while the phone
+# was offline, at most 20 MB per pairing, until the phone takes them. Create it once and paste its id here:
+#   npx wrangler d1 create monolith-cache
+#   npx wrangler d1 migrations apply monolith-cache --remote
+# Local `npm run dev` uses a local copy and needs neither.
+[[d1_databases]]
+binding = "CACHE"
+database_name = "monolith-cache"
+database_id = "8e67b432-2d85-4577-b517-a32a642bc134"
+migrations_dir = "migrations"
+
+# Anything a phone hasn't collected in 30 days is dropped, once a day.
+[triggers]
+crons = ["17 4 * * *"]
+
 # Request logs in the Cloudflare dashboard, and live with `npm run tail`.
 [observability]
 enabled = true
@@ -43,3 +58,5 @@ name = "monolith-relay-staging"
 vars = { ALLOWED_ORIGINS = "" }
 ratelimits = [{ name = "ICS_LIMIT", namespace_id = "1002", simple = { limit = 30, period = 60 } }]
 durable_objects.bindings = [{ name = "ROOMS", class_name = "Room" }]
+# Its own cache, so testing never touches people's held edits: `npx wrangler d1 create monolith-cache-staging`.
+d1_databases = [{ binding = "CACHE", database_name = "monolith-cache-staging", database_id = "00000000-0000-0000-0000-000000000000", migrations_dir = "migrations" }]

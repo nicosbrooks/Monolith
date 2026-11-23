@@ -6,8 +6,8 @@ any browsers paired with it). Devices only ever open outgoing connections to it,
 Putting Monolith online for other people? Follow [DEPLOY.md](DEPLOY.md): Cloudflare Pages, your own domain, a
 staging relay, costs and keeping people's data apart.
 
-It can't read anything: devices encrypt with a key agreed through the pairing QR code. It stores nothing either;
-devices catch up with each other when they reconnect. The free Workers plan is plenty for personal use.
+It can't read anything: devices encrypt with a key agreed through the pairing QR code. The only thing it keeps is the
+**cloud cache**: edits a browser made while the phone was offline, still sealed, until the phone collects them (see below). The free Workers plan is plenty for personal use.
 
 ## Set up (about five minutes)
 
@@ -25,7 +25,21 @@ You need Node 22 or newer and a free Cloudflare account.
    npx wrangler login
    ```
 
-3. Deploy:
+3. Create the cloud cache (a D1 database; the free plan is plenty) and its table:
+
+   ```bash
+   npx wrangler d1 create monolith-cache
+   ```
+
+   Copy the `database_id` it prints into `wrangler.toml` (the `[[d1_databases]]` block, replacing the zeros). Then:
+
+   ```bash
+   npx wrangler d1 migrations apply monolith-cache --remote
+   ```
+
+   Local `npm run dev` uses a local copy and needs neither step.
+
+4. Deploy:
 
    ```bash
    npm run deploy
@@ -34,13 +48,13 @@ You need Node 22 or newer and a free Cloudflare account.
    Wrangler prints the address, something like `https://monolith-relay.<your-subdomain>.workers.dev`. The first
    time, it may ask you to pick a workers.dev subdomain.
 
-4. Check it works. Two test devices join a room and swap messages:
+5. Check it works. Two test devices join a room and swap messages:
 
    ```bash
    npm run smoke -- https://monolith-relay.<your-subdomain>.workers.dev
    ```
 
-5. Point the web app at it. In the project root, create or edit `.env.local`:
+6. Point the web app at it. In the project root, create or edit `.env.local`:
 
    ```
    VITE_RELAY_URL=https://monolith-relay.<your-subdomain>.workers.dev
@@ -77,6 +91,14 @@ Logs also show in the Cloudflare dashboard under Workers → monolith-relay → 
   together except timing, and someone who saw or photographed the QR code can't find the second one.
 - Every frame a device sends goes to the other devices in the room, untouched. When a device joins or leaves,
   everyone gets `{"relay":"peers","n":<count>}`. `ping` gets `pong`.
+- **The cloud cache** (D1 table `held`, `migrations/0001_held.sql`). A browser whose phone is offline sends
+  `{"hold":"<sealed>","k":"<tag>"}`, one per record. `k` is a hash the relay can't reverse, so a newer edit of the same
+  record replaces the older one. It answers `{"relay":"kept","k":…,"ok":true}`, or `ok:false` with `why` `"full"`
+  (over 20 MB for this pairing) or `"big"` (one record over D1's 2 MB row limit; it syncs live instead). A device
+  joining a room gets every held frame first, as `{"c":…,"held":<id>}`, before it hears who's here. The phone
+  answers `{"took":<id>}` once they're saved, and the relay deletes them. Everyone gets
+  `{"relay":"held","n":…,"bytes":…,"max":…}` when the cache changes. A daily cron drops anything older than 30 days.
+  Free plan: 5 GB and 100,000 row writes a day (about two per edit while the phone is away).
 - `https://<relay>/health` returns `{ "ok": true }` for uptime checks.
 - Each room is one Durable Object, so a pair's connections meet in one place wherever each device is. Limits: 8
   devices per room, 8 MB per message, and per connection 600 messages or 96 MB in any 10 seconds. A device over that
