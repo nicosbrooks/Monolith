@@ -1,10 +1,11 @@
+import { MonolithIcon } from './icons'
 import { Command } from 'cmdk'
 import { takeHeld } from '../lib/typeahead'
 import { useEffect, useMemo, useState } from 'react'
 import { format, isToday, isTomorrow } from 'date-fns'
 import {
   CalendarDays, CalendarPlus, ListChecks, Square, FileText, Home, Mic, AudioWaveform, Moon, Settings, MessageCircle, Sun, HardDriveUpload,
-  Smartphone, Keyboard, Trash2, ListPlus, FilePlus2, Sparkles, PanelLeft, Download,
+  Smartphone, Keyboard, Trash2, ListPlus, FilePlus2, PanelLeft, Download,
 } from 'lucide-react'
 import { useShortcuts } from './Overlays'
 import { AnimatePresence, motion } from 'motion/react'
@@ -316,7 +317,7 @@ export function CommandPalette() {
                       </Command.Item>
                     )}
                     <Command.Item value="do:ask" onSelect={ask}>
-                      <Sparkles size={16} />
+                      <MonolithIcon size={16} />
                       <span className="col"><b>Ask the assistant</b><small>“{query}”</small></span>
                       <kbd>⌘↵</kbd>
                     </Command.Item>

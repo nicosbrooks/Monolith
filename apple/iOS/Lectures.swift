@@ -463,11 +463,15 @@ final class Playback: NSObject, AVAudioPlayerDelegate {
     }
 }
 
+/// A recording, like Granola or Hark: title and when, then its Summary or Transcript, with the player held at the
+/// foot of the screen. Before there's audio it's one big Record button; while recording, the clock and the words as
+/// they're heard, with Stop at the foot. No boxes, no lines.
 struct LectureView: View {
     @Bindable var item: Item
     @Environment(LectureRecorder.self) private var recorder
+    @Environment(Router.self) private var router
     @State private var playback = Playback()
-    @State private var tab = 0
+    @State private var pane: Pane?
     @State private var working = false
     @State private var notesError: String?
     @State private var scrubPosition: Double?
@@ -476,88 +480,69 @@ struct LectureView: View {
     @State private var transcribing = false
     @Environment(\.dismiss) private var dismiss
 
+    private enum Pane: String, CaseIterable { case summary = "Summary", transcript = "Transcript" }
+    /// Summary first once there is one; until then, the words.
+    private var shownPane: Pane { pane ?? (item.studyNotes == nil ? .transcript : .summary) }
     private var recordingThis: Bool { recorder.isRecording && recorder.item?.id == item.id }
+    private var hasAudio: Bool { item.audioFile != nil }
 
     var body: some View {
-        List {
-            Section {
-                TextField("Title", text: $item.title, axis: .vertical).font(.title2.bold())
-                    .onChange(of: item.title) { if item.title.contains(where: \.isNewline) { item.title = item.title.filter { !$0.isNewline } } }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 0, trailing: 20))
-                controls
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
-                if !item.transcript.isEmpty {
-                    Picker("View", selection: $tab) {
-                        Text("Transcript").tag(0)
-                        Text("Notes").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                }
-            }
-
-            if tab == 0 {
-                Section {
-                    ForEach(Array(item.transcript.enumerated()), id: \.offset) { _, seg in
-                        Button { play(from: seg.start) } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(seg.start.clock).font(.caption.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 44, alignment: .leading)
-                                Text(seg.text).foregroundStyle(.primary)
-                            }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    if recordingThis { live }
+                    else if !hasAudio && item.transcript.isEmpty { start }
+                    else {
+                        if !item.transcript.isEmpty { switcher.padding(.top, 22).padding(.bottom, 14) }
+                        else { Spacer().frame(height: 22) }
+                        switch shownPane {
+                        case .summary: summary
+                        case .transcript: transcript(proxy)
                         }
-                    }
-                    if recordingThis && !recorder.live.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Circle().fill(.red).frame(width: 6, height: 6).frame(width: 44, alignment: .leading)
-                            Text(recorder.live).foregroundStyle(.secondary)
-                        }
-                    }
-                    if item.transcript.isEmpty && !recordingThis && item.audioFile != nil {
-                        Text("No transcript yet.").foregroundStyle(.secondary)
                     }
                 }
-            } else {
-                Section {
-                    if let notes = item.studyNotes {
-                        MarkdownBlocks(markdown: notes)
-                    } else if Assistant.isAvailable {
-                        Button { Task { await makeNotes() } } label: {
-                            Label(working ? "Writing notes…" : "Write notes", systemImage: "square.and.pencil")
-                        }
-                        .disabled(working)
-                        if let notesError {
-                            Text(notesError).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text(Assistant.ModelError.unavailable.localizedDescription)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                .frame(maxWidth: 680, alignment: .leading)
+                .padding(.horizontal, Space.page + 4)
+                .padding(.top, 4).padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
             }
         }
-        .listStyle(.plain)
         .paper()
         .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Group {
+                if recordingThis { stopBar }
+                else if let url = item.audioURL { player(url) }
+            }
+            .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 16)
+            .background {
+                LinearGradient(stops: [.init(color: Theme.paper.opacity(0), location: 0), .init(color: Theme.paper, location: 0.4)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+            }
+        }
         .onChange(of: item.title) { item.touch() }
-        .onDisappear { playback.stop() }
+        .onDisappear { playback.stop(); Toaster.shared.lift = 0 }
         .onChange(of: recordingThis) { if recordingThis { playback.stop() } }
         .onAppear(perform: measure)
+        // The player or Stop sits at the foot; toasts go above it.
+        .onChange(of: hasAudio || recordingThis, initial: true) { Toaster.shared.lift = hasAudio || recordingThis ? 110 : 0 }
         // The web app's recording menu: Record again, Transcribe again, Upload audio, then Pin and Delete.
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     ItemMenu(item: item, onDelete: { dismiss() }, extra: AnyView(Group {
-                        if item.audioFile != nil && !recorder.isRecording {
+                        if hasAudio && !recorder.isRecording {
                             Button("Record again", systemImage: "mic") { playback.stop(); recorder.start(item) }
                             Button(transcribing ? "Transcribing…" : "Transcribe again", systemImage: "captions.bubble") { Task { await retranscribe() } }
                                 .disabled(transcribing)
                         }
-                        // Before there's audio, Upload audio is a button on the screen itself; after, it lives here.
-                        if !recordingThis && item.audioFile != nil {
+                        if !recordingThis && hasAudio {
                             Button("Upload audio", systemImage: "square.and.arrow.up") { importing = true }
+                        }
+                        if item.studyNotes != nil && !item.transcript.isEmpty {
+                            Button(working ? "Writing summary…" : "Write summary again", systemImage: "arrow.clockwise") { Task { await makeNotes() } }
+                                .disabled(working)
                         }
                     }))
                 } label: { Icon.more }
@@ -570,72 +555,218 @@ struct LectureView: View {
         }
     }
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            transport
-            if let url = item.audioURL, !recordingThis {
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                    let duration = max(playback.duration, item.duration, 1)
-                    let position = scrubPosition ?? playback.position
-                    VStack(spacing: 2) {
-                        Slider(value: Binding(get: { position }, set: { value in
-                            if scrubbing { scrubPosition = value }
-                            else { playback.seek(value, in: url) }
-                        }), in: 0...duration) { editing in
-                            scrubbing = editing
-                            if !editing, let scrubPosition { playback.seek(scrubPosition, in: url); self.scrubPosition = nil }
-                        }
-                        .accessibilityLabel("Playback position")
-                        HStack {
-                            Text(position.clock)
-                            Spacer()
-                            Text(duration.clock)
-                        }
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                }
-            }
+    // MARK: Header: where it lives, the title, and when · how long · how many words.
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(item.folder ?? "Recordings").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+            TextField("Untitled recording", text: $item.title, axis: .vertical)
+                .font(.system(size: 30, weight: .bold)).tracking(-0.5)
+                .onChange(of: item.title) { if item.title.contains(where: \.isNewline) { item.title = item.title.filter { !$0.isNewline } } }
+            Text(meta).font(.subheadline).foregroundStyle(.secondary)
         }
-        .padding(14)
-        .background(Theme.raised, in: .rect(cornerRadius: 18))
     }
 
-    private var transport: some View {
-        HStack(spacing: 14) {
-            Button {
-                recordingThis ? recorder.stop() : recorder.start(item)
-            } label: {
-                Image(systemName: recordingThis ? "stop.fill" : "mic.fill")
-                    .font(.title3).foregroundStyle(.white)
-                    .frame(width: 56, height: 56)
-                    .background(.red, in: .circle)
+    private var meta: String {
+        let words = item.transcript.reduce(0) { $0 + $1.text.split(separator: " ").count }
+        let length = recordingThis ? nil : (item.duration > 0 ? item.duration.clock : nil)
+        return [item.createdAt.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()),
+                length, words > 0 ? "\(words.formatted()) words" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    // MARK: Before any audio: one clear way to start, and the other way in beneath it.
+
+    private var start: some View {
+        VStack(spacing: 14) {
+            Button { Haptics.tap(); recorder.start(item) } label: {
+                Image(systemName: "mic.fill").font(.system(size: 30, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 84, height: 84).background(.red, in: .circle)
             }
             .buttonStyle(.plain)
-            .disabled(recorder.isRecording && !recordingThis)
-            .accessibilityLabel(recordingThis ? "Stop recording" : "Record")
+            .disabled(recorder.isRecording)
+            .accessibilityLabel("Record")
+            Text(recorder.isRecording ? "Another recording is running" : "Record").font(.headline)
+            Text("Transcribed on this iPhone as you talk. Nothing leaves it.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("Upload audio instead") { importing = true }
+                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.top, 6)
+                .disabled(recorder.isRecording)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 72)
+    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text((recordingThis ? recorder.elapsed : item.duration).clock).font(.title3.monospacedDigit().weight(.semibold))
-                if recordingThis { Text("Recording").font(.footnote).foregroundStyle(.red) }
+    // MARK: While recording: the clock, then the words as they come.
+
+    private var live: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Circle().fill(.red).frame(width: 10, height: 10)
+                    .phaseAnimator([1.0, 0.3]) { c, o in c.opacity(o) } animation: { _ in .easeInOut(duration: 0.9) }
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
+                Text(recorder.elapsed.clock).font(.system(size: 44, weight: .semibold).monospacedDigit())
+                    .contentTransition(.numericText())
             }
-            Spacer()
-            // The other way in, beside the record button: the same pair as the web (Start recording / Upload audio).
-            if item.audioFile == nil && !recorder.isRecording {
-                Button { importing = true } label: {
-                    Label("Upload audio", systemImage: "square.and.arrow.up").font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 4).frame(height: 36)
+            .padding(.top, 24)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(item.transcript.suffix(40).enumerated()), id: \.offset) { _, seg in
+                    Text(seg.text).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.glass)
+                if !recorder.live.isEmpty {
+                    Text(recorder.live).foregroundStyle(.primary)
+                } else if item.transcript.isEmpty {
+                    Text("Listening…").foregroundStyle(.tertiary)
+                }
             }
-            if item.audioFile != nil && !recordingThis {
-                Button { if let url = item.audioURL { playback.toggle(url) } } label: {
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
-                        .contentTransition(.symbolEffect(.replace))
+            .lineSpacing(3)
+        }
+    }
+
+    private var stopBar: some View {
+        Button { Haptics.success(); recorder.stop() } label: {
+            Label("Stop recording", systemImage: "stop.fill").font(.headline)
+                .frame(maxWidth: .infinity).frame(height: 54)
+                .foregroundStyle(.white)
+                .background(.red, in: .capsule)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Summary and Transcript
+
+    private var switcher: some View {
+        HStack(spacing: 6) {
+            ForEach(Pane.allCases, id: \.self) { p in
+                let on = shownPane == p
+                Button { Haptics.tap(); withAnimation(.snappy) { pane = p } } label: {
+                    Text(p.rawValue).font(.subheadline.weight(on ? .semibold : .medium))
+                        .padding(.horizontal, 14).frame(height: 34)
+                        .foregroundStyle(on ? Theme.paper : .secondary)
+                        .background(on ? AnyShapeStyle(Color.primary) : AnyShapeStyle(Theme.wash), in: .capsule)
                 }
-                .buttonStyle(.glass)
-                .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+    }
+
+    @ViewBuilder private var summary: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let notes = item.studyNotes {
+                MarkdownBlocks(markdown: notes, roomy: true)
+            } else if item.transcript.isEmpty {
+                Text(transcribing ? "Transcribing…" : "No words yet. Transcribe it from ⋯ to get a summary.").foregroundStyle(.secondary)
+            } else if Assistant.isAvailable {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Key points and to-dos from what was said, written on this iPhone.").foregroundStyle(.secondary)
+                    Button { Task { await makeNotes() } } label: {
+                        Text(working ? "Writing summary…" : "Write summary").font(.subheadline.weight(.semibold)).padding(.horizontal, 6)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(working)
+                    if let notesError { Text(notesError).font(.footnote).foregroundStyle(.secondary) }
+                }
+            } else {
+                Text(Assistant.ModelError.unavailable.localizedDescription).foregroundStyle(.secondary)
+            }
+            if Assistant.isAvailable && !item.transcript.isEmpty {
+                Button { router.ask(question: "", about: item) } label: {
+                    HStack(spacing: 10) {
+                        MarkIcon(size: 16)
+                        Text("Ask about this recording")
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: Space.row).contentShape(.rect)
+                }
+                .buttonStyle(.row)
+            }
+        }
+    }
+
+    /// Every line with its time. While it plays, the line being said is lit and kept in view; tap a line to go there.
+    private func transcript(_ proxy: ScrollViewProxy) -> some View {
+        TimelineView(.animation(minimumInterval: 0.3, paused: !playback.isPlaying)) { _ in
+            let now = currentLine
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(item.transcript.enumerated()), id: \.offset) { i, seg in
+                    let on = playback.isPlaying && i == now
+                    Button { play(from: seg.start) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(seg.start.clock).font(.caption.monospacedDigit()).foregroundStyle(on ? .primary : .tertiary)
+                                .frame(width: 44, alignment: .leading)
+                            Text(seg.text)
+                                .foregroundStyle(playback.isPlaying && !on ? .secondary : .primary)
+                                .lineSpacing(3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 8).padding(.horizontal, 10)
+                        .background(on ? Theme.wash : .clear, in: .rect(cornerRadius: 12))
+                        .padding(.horizontal, -10)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .id(i)
+                }
+                if item.transcript.isEmpty {
+                    Text(transcribing ? "Transcribing…" : "No transcript yet.").foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: now) { if playback.isPlaying, let now { withAnimation(.snappy) { proxy.scrollTo(now, anchor: .center) } } }
+        }
+    }
+
+    private var currentLine: Int? {
+        let t = playback.position
+        return item.transcript.lastIndex { $0.start <= t + 0.2 }
+    }
+
+    // MARK: The player at the foot: scrub, back 15, play, ahead 15.
+
+    private func player(_ url: URL) -> some View {
+        TimelineView(.animation(minimumInterval: 0.25, paused: !playback.isPlaying && !scrubbing)) { _ in
+            let duration = max(playback.duration, item.duration, 1)
+            let position = scrubPosition ?? playback.position
+            VStack(spacing: 4) {
+                Slider(value: Binding(get: { position }, set: { value in
+                    if scrubbing { scrubPosition = value } else { playback.seek(value, in: url) }
+                }), in: 0...duration) { editing in
+                    scrubbing = editing
+                    if !editing, let scrubPosition { playback.seek(scrubPosition, in: url); self.scrubPosition = nil }
+                }
+                .controlSize(.mini)
+                .accessibilityLabel("Playback position")
+                HStack {
+                    Text(position.clock).frame(width: 56, alignment: .leading)
+                    Spacer()
+                    Button { skip(-15, url) } label: { Image(systemName: "gobackward.15").font(.title3).frame(width: 44, height: 44) }
+                        .accessibilityLabel("Back 15 seconds")
+                    Button { Haptics.tap(); playback.toggle(url) } label: {
+                        Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title2).foregroundStyle(Theme.paper)
+                            .frame(width: 54, height: 54).background(Color.primary, in: .circle)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .padding(.horizontal, 10)
+                    .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+                    Button { skip(15, url) } label: { Image(systemName: "goforward.15").font(.title3).frame(width: 44, height: 44) }
+                        .accessibilityLabel("Ahead 15 seconds")
+                    Spacer()
+                    Text("-" + max(0, duration - position).clock).frame(width: 56, alignment: .trailing)
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
+            .background(Theme.raised, in: .rect(cornerRadius: 26, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Theme.rule) }
+        }
+    }
+
+    private func skip(_ by: Double, _ url: URL) {
+        Haptics.tap()
+        playback.seek(playback.position + by, in: url)
     }
 
     private func play(from t: Double) {

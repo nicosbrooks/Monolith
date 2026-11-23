@@ -31,6 +31,15 @@ export function VaultIcon({ fill: _f, ...p }: IconProps) {
   )
 }
 
+/** The assistant: the app icon in one colour, a rounded tile with the slab cut out. Solid, so it reads as the brand at 14px. */
+export function MonolithIcon({ fill: _f, strokeWidth: _s, ...p }: IconProps) {
+  return (
+    <Svg {...p} stroke="none">
+      <path fillRule="evenodd" fill="currentColor" d="M7.5 2.5h9a5 5 0 0 1 5 5v9a5 5 0 0 1-5 5h-9a5 5 0 0 1-5-5v-9a5 5 0 0 1 5-5zM10.6 6.6a1.1 1.1 0 0 0-1.1 1.1v8.6a1.1 1.1 0 0 0 1.1 1.1h2.8a1.1 1.1 0 0 0 1.1-1.1V7.7a1.1 1.1 0 0 0-1.1-1.1z" />
+    </Svg>
+  )
+}
+
 /** Listen: lines of text, read out loud. */
 export function ListenIcon({ fill: _f, ...p }: IconProps) {
   return (

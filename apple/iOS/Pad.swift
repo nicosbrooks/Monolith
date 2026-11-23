@@ -88,7 +88,7 @@ struct PadRoot: View {
                     place("Tasks", "checklist", .tasks)
                     place("Docs", "doc.text", .docs)
                     place("Calendar", "calendar", .calendar)
-                    place("Ask", "sparkle.magnifyingglass", .ask)
+                    place("Ask", "mono.mark", .ask)
                 }
                 if !folders.isEmpty {
                     Section {
@@ -143,6 +143,8 @@ struct PadRoot: View {
             }
         }
         .animation(.snappy, value: recorder.isRecording)
+        // A minimized chat waits at the foot of the page.
+        .overlay(alignment: .bottom) { ChatPill().frame(maxWidth: 420).padding(.bottom, 16) }
         .modifier(Routes(section: $section))
         .sheet(isPresented: $showSettings) { SettingsSheet() }
         .focusedSceneValue(\.creator, Creator(create: create, newEvent: { router.createEvent() }, search: { section = .ask; router.focusAsk = true }))
@@ -158,7 +160,7 @@ struct PadRoot: View {
     private func row(_ title: String, _ symbol: String, on: Bool, run: @escaping () -> Void) -> some View {
         Button { Haptics.tap(); withAnimation(.snappy) { run() } } label: {
             HStack(spacing: 12) {
-                Image(systemName: symbol).frame(width: 22)
+                Icon.named(symbol).frame(width: 22)
                     .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 Text(title).lineLimit(1).fontWeight(on ? .semibold : .regular)
                 Spacer(minLength: 0)

@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UserNotifications
 
 /// A task of its own, as on the web (`Task` in src/types.ts): not a line read out of a doc. A checklist in a doc stays
 /// part of that doc. A task can name the doc it belongs with. Syncs to computers as a `task` record.
@@ -253,41 +254,147 @@ struct TodoEditor: View {
     }
     private var docs: [Item] { items.filter { $0.kind == .doc } }
 
+    @State private var picking = false
+    @FocusState private var naming: Bool
+
+    /// Quick due choices, like the web's: one tap each. The chosen one is filled.
+    private var choices: [(String, Date?)] {
+        let cal = Calendar.current, today = cal.startOfDay(for: .now)
+        // Next Monday, but never tomorrow (on a Sunday that's the Monday after), so two chips never mean one day.
+        let monday = cal.date(byAdding: .day, value: 1, to: today).flatMap { cal.nextDate(after: $0, matching: DateComponents(weekday: 2), matchingPolicy: .nextTime) }
+        return [("Today", today), ("Tomorrow", cal.date(byAdding: .day, value: 1, to: today)), ("Next week", monday), ("No date", nil)]
+    }
+    private func set(_ d: Date?) {
+        Haptics.tap()
+        withAnimation(.snappy) {
+            if let d, let old = todo.due, !todo.allDay {
+                // Keep the time when moving the day.
+                let t = Calendar.current.dateComponents([.hour, .minute], from: old)
+                todo.due = Calendar.current.date(bySettingHour: t.hour ?? 9, minute: t.minute ?? 0, second: 0, of: d)
+            } else { todo.due = d; todo.allDay = d != nil }
+            if d == nil { todo.allDay = false }
+            todo.touch()
+        }
+    }
+    private func isOn(_ d: Date?) -> Bool {
+        guard let d else { return todo.due == nil }
+        guard let due = todo.due else { return false }
+        return Calendar.current.isDate(due, inSameDayAs: d)
+    }
+    private var whenText: String {
+        guard let d = todo.due else { return "No date" }
+        let day = Calendar.current.isDateInToday(d) ? "Today" : Calendar.current.isDateInTomorrow(d) ? "Tomorrow" : d.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+        return todo.allDay ? day : day + ", " + d.formatted(date: .omitted, time: .shortened)
+    }
+
+    private func chip(_ label: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.subheadline.weight(on ? .semibold : .regular))
+                .padding(.horizontal, 14).frame(height: 34)
+                .foregroundStyle(on ? Theme.paper : .primary)
+                .background(on ? Color.primary : Theme.raised, in: .capsule)
+                .overlay { if !on { Capsule().strokeBorder(Theme.rule) } }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("Task", text: Binding(get: { todo.title }, set: { todo.title = $0; todo.touch() }), axis: .vertical)
-                        .font(.title3.weight(.semibold))
-                }
-                Section {
-                    Toggle("Due", isOn: hasDue)
-                    if todo.due != nil {
-                        DatePicker("Date", selection: due, displayedComponents: .date)
-                        Toggle("Time", isOn: hasTime)
-                        if !todo.allDay { DatePicker("Time", selection: due, displayedComponents: .hourAndMinute) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Button {
+                            if todo.done { Haptics.tap(); withAnimation(.snappy) { Todos.setDone(todo, false) } } else { Todos.complete(todo) }
+                        } label: {
+                            Image(systemName: todo.done ? "checkmark.circle.fill" : "circle").font(.title2)
+                                .foregroundStyle(todo.done ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(todo.done ? "Mark not done" : "Mark done")
+                        TextField("Task", text: Binding(get: { todo.title }, set: { todo.title = $0; todo.touch() }), axis: .vertical)
+                            .font(.title2.weight(.semibold))
+                            .strikethrough(todo.done, color: .secondary)
+                            .focused($naming)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack { label("Due"); Spacer(); Text(whenText).font(.footnote).foregroundStyle(.secondary).contentTransition(.numericText()) }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(choices, id: \.0) { c in chip(c.0, on: isOn(c.1)) { set(c.1) } }
+                                chip("Pick…", on: picking) { withAnimation(.snappy) { picking.toggle() } }
+                            }
+                        }
+                        .scrollClipDisabled()
+                        if picking {
+                            DatePicker("Date", selection: due, displayedComponents: .date).datePickerStyle(.graphical)
+                                .transition(.opacity)
+                        }
+                        if todo.due != nil {
+                            HStack {
+                                Toggle(isOn: hasTime) { Text("At a time") }
+                                if !todo.allDay { DatePicker("Time", selection: due, displayedComponents: .hourAndMinute).labelsHidden() }
+                            }
+                            .frame(minHeight: Space.row)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        label("Goes with")
+                        Menu {
+                            Picker("Doc", selection: Binding(get: { todo.docID ?? "" }, set: { todo.docID = $0.isEmpty ? nil : $0; todo.touch() })) {
+                                Text("No doc").tag("")
+                                ForEach(docs) { d in Text(d.displayTitle).tag(d.recID) }
+                            }
+                        } label: {
+                            let d = todo.docID.flatMap { id in items.first { $0.recID == id } }
+                            HStack(spacing: 12) {
+                                Image(systemName: "doc.text").frame(width: 22).foregroundStyle(.secondary)
+                                Text(d?.displayTitle ?? "Choose a doc").foregroundStyle(d == nil ? .secondary : .primary).lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
+                            }
+                            .frame(minHeight: Space.row).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        if let id = todo.docID, let d = items.first(where: { $0.recID == id }) {
+                            Button { dismiss(); router.open(d) } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "arrow.up.forward").frame(width: 22)
+                                    Text("Open it")
+                                    Spacer()
+                                }
+                                .frame(minHeight: Space.row).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.tint)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        label("Notes")
+                        TextField("Anything to remember", text: Binding(get: { todo.notes ?? "" }, set: { todo.notes = $0.isEmpty ? nil : $0; todo.touch() }), axis: .vertical)
+                            .lineLimit(3...12)
                     }
                 }
-                Section {
-                    Picker("Doc", selection: Binding(get: { todo.docID ?? "" }, set: { todo.docID = $0.isEmpty ? nil : $0; todo.touch() })) {
-                        Text("None").tag("")
-                        ForEach(docs) { d in Text(d.displayTitle).tag(d.recID) }
-                    }
-                    if let id = todo.docID, let d = items.first(where: { $0.recID == id }) {
-                        Button("Open \(d.displayTitle)") { dismiss(); router.open(d) }
-                    }
-                }
-                Section {
-                    TextField("Notes", text: Binding(get: { todo.notes ?? "" }, set: { todo.notes = $0.isEmpty ? nil : $0; todo.touch() }), axis: .vertical)
-                        .lineLimit(3...8)
-                }
-                Section {
-                    Button("Delete task", role: .destructive) { dismiss(); Todos.delete(todo, in: ctx) }
-                }
+                .padding(.horizontal, Space.page)
+                .padding(.top, 8)
+                .padding(.bottom, 40)
             }
-            .navigationTitle(todo.done ? "Done" : "Task")
+            .scrollDismissesKeyboard(.interactively)
+            .background(Theme.paper)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button("Delete task", systemImage: "trash", role: .destructive) { dismiss(); Todos.delete(todo, in: ctx) }
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
@@ -397,5 +504,114 @@ struct TasksScreen: View {
         if let _ = task.due { Toaster.shared.show("Added", detail: Todos.label(task)) }
         // The row stays ready for the next one.
         typing = true
+    }
+}
+
+// MARK: - Reminders
+
+/// A reminder is a task with a time: it shows in Tasks like any other, and at that time this iPhone says so.
+/// Alerts are worked out from the open tasks each time they change, so a task done, moved or deleted (here or on
+/// a computer) never rings.
+enum Reminders {
+    private static let prefix = "todo-"
+
+    /// Asks once, when the first reminder is made, never on launch.
+    static func allow() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        let s = await center.notificationSettings()
+        if s.authorizationStatus == .notDetermined { return (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false }
+        return s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
+    }
+
+    /// Schedules an alert for each open task with a time still ahead (the nearest 60, iOS's limit), and drops the rest.
+    @MainActor static func sync(_ todos: [Todo]) {
+        let center = UNUserNotificationCenter.current()
+        let now = Date.now
+        let due = todos.filter { !$0.done && !$0.allDay && ($0.due ?? .distantPast) > now }.sorted { $0.due! < $1.due! }.prefix(60)
+        let wanted = Dictionary(uniqueKeysWithValues: due.map { (prefix + $0.recID, $0) })
+        Task {
+            guard await center.notificationSettings().authorizationStatus == .authorized else { return }
+            let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
+            center.removePendingNotificationRequests(withIdentifiers: pending.filter { wanted[$0] == nil })
+            for (id, t) in wanted {
+                let content = UNMutableNotificationContent()
+                content.title = t.title
+                content.body = t.notes?.isEmpty == false ? t.notes! : "Reminder"
+                content.sound = .default
+                let when = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: t.due!)
+                // Same id: replaces the old alert, so a moved time rings at the new one.
+                try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false)))
+            }
+        }
+    }
+}
+
+/// Keeps reminders' alerts in step with the tasks. On the app's root.
+struct ReminderAlerts: ViewModifier {
+    @Query private var todos: [Todo]
+    private var stamp: String { "\(todos.count)|\(todos.map(\.updatedAt).max()?.timeIntervalSince1970 ?? 0)" }
+    func body(content: Content) -> some View {
+        content.task(id: stamp) { Reminders.sync(todos) }
+    }
+}
+
+/// New › Reminder: what, and when (an hour from now to start, or what the words say: "call mum at 6").
+struct ReminderSheet: View {
+    @Environment(\.modelContext) private var ctx
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var when = Calendar.current.date(bySetting: .minute, value: 0, of: .now.addingTimeInterval(3600)) ?? .now.addingTimeInterval(3600)
+    /// Set once a time is read from the words, so picking one by hand afterwards wins.
+    @State private var picked = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                TextField("Remind me to…", text: $title, axis: .vertical)
+                    .font(.title3.weight(.medium)).lineLimit(1...3)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit(add)
+                    .onChange(of: title) {
+                        // "… tomorrow at 9" sets the time, until one is picked by hand.
+                        guard !picked, let p = QuickAdd.parse(title), !p.allDay else { return }
+                        when = p.start
+                    }
+                DatePicker("When", selection: Binding(get: { when }, set: { when = $0; picked = true }), in: Date.now..., displayedComponents: [.date, .hourAndMinute])
+                    .datePickerStyle(.compact)
+                    .font(.body)
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .navigationTitle("Reminder")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add", action: add).fontWeight(.semibold)
+                        .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .paper()
+        }
+        .presentationDetents([.height(260)])
+        .onAppear { focused = true }
+    }
+
+    private func add() {
+        let words = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return }
+        let name = (QuickAdd.parse(words)?.title).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? words
+        let t = Todo(title: name, due: when, allDay: false)
+        ctx.insert(t)
+        Haptics.success()
+        dismiss()
+        Task {
+            let ok = await Reminders.allow()
+            Reminders.sync((try? ctx.fetch(FetchDescriptor<Todo>())) ?? [])
+            Toaster.shared.show(ok ? "Reminder set" : "Added to Tasks", detail: ok ? when.formatted(.dateTime.weekday(.abbreviated).hour().minute()) : "Turn on notifications in Settings to be reminded",
+                                action: ("Undo", { [ctx] in ctx.delete(t) }))
+        }
     }
 }

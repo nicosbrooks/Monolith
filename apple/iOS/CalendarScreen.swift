@@ -9,6 +9,7 @@ struct CalendarScreen: View {
     @State private var day = Calendar.current.startOfDay(for: .now)
     @State private var editing: Event?
     @State private var creating = false
+    @State private var managing = false
 
     private var week: [Date] {
         let cal = Calendar.current
@@ -31,46 +32,78 @@ struct CalendarScreen: View {
         return out
     }
 
+    /// The chosen day, then each later day of the next week that has something on.
+    private var days: [(date: Date, items: [AgendaItem])] {
+        let cal = Calendar.current
+        let end = cal.date(byAdding: .day, value: 7, to: day) ?? day
+        let all = agenda(events, from: day, to: end)
+        return (0..<7).compactMap { i -> (Date, [AgendaItem])? in
+            guard let d = cal.date(byAdding: .day, value: i, to: day), let next = cal.date(byAdding: .day, value: 1, to: d) else { return nil }
+            let items = all.filter { $0.start < next && $0.end > d }
+            return i == 0 || !items.isEmpty ? (d, items) : nil
+        }
+    }
+
+    private func dayName(_ d: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "Today · " + d.formatted(.dateTime.weekday(.wide)) }
+        if cal.isDateInTomorrow(d) { return "Tomorrow · " + d.formatted(.dateTime.weekday(.wide)) }
+        return d.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+    }
+
+    @ViewBuilder private func row(_ a: AgendaItem) -> some View {
+        if let e = a.own {
+            Button { editing = e } label: { AgendaRow(item: a).foregroundStyle(.primary).contentShape(.rect) }
+                .buttonStyle(.plain)
+                // Long-press, like the web's right-click: recolor; Delete for good measure.
+                .contextMenu {
+                    Picker("Color", selection: Binding(get: { e.color }, set: { e.color = $0; PhoneLink.shared.sendAgenda() })) {
+                        ForEach(EventColor.all, id: \.name) { c in
+                            Label { Text(c.name.capitalized) } icon: { EventColor.dot(c.color) }.tag(c.name)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    Section { Button("Delete event", systemImage: "trash", role: .destructive) { trash(e) } }
+                }
+                .swipeActions { Button(role: .destructive) { trash(e) } label: { Image(systemName: "trash") } }
+        } else {
+            AgendaRow(item: a)
+        }
+    }
+
+    /// Removing an event offers Undo (Event.trash shows it).
+    private func trash(_ e: Event) { e.trash(ctx) }
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    if dayEvents.isEmpty {
-                        Text("Nothing scheduled").foregroundStyle(.tertiary).listRowBackground(Color.clear).listRowSeparator(.hidden)
-                    }
-                    ForEach(dayEvents) { a in
-                        if let e = a.own {
-                            Button { editing = e } label: { AgendaRow(item: a).foregroundStyle(.primary).contentShape(.rect) }
-                                .buttonStyle(.plain)
-                                // Long-press, like the web's right-click: recolor; Delete for good measure.
-                                .contextMenu {
-                                    Picker("Color", selection: Binding(get: { e.color }, set: { e.color = $0; PhoneLink.shared.sendAgenda() })) {
-                                        ForEach(EventColor.all, id: \.name) { c in
-                                            Label { Text(c.name.capitalized) } icon: { EventColor.dot(c.color) }.tag(c.name)
-                                        }
-                                    }
-                                    .pickerStyle(.inline)
-                                    Section { Button("Delete event", systemImage: "trash", role: .destructive) { e.trash(ctx) } }
+                ForEach(days, id: \.date) { d in
+                    Section {
+                        if d.items.isEmpty {
+                            Button { creating = true } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: "plus").frame(width: 22).foregroundStyle(.tint)
+                                    Text("Nothing on. Add an event").foregroundStyle(.secondary)
+                                    Spacer()
                                 }
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                                .swipeActions { Button(role: .destructive) { e.trash(ctx) } label: { Image(systemName: "trash") } }
-                        } else {
-                            AgendaRow(item: a).listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .frame(minHeight: Space.row).contentShape(.rect)
+                            }
+                            .buttonStyle(.row)
                         }
+                        ForEach(d.items) { row($0) }
+                    } header: {
+                        Text(dayName(d.date)).font(.footnote.weight(.medium)).foregroundStyle(.secondary).textCase(nil)
                     }
-                } header: {
-                    Text(Calendar.current.isDateInToday(day) ? "Today" : day.formatted(.dateTime.weekday(.wide).month().day()))
-                        .font(.footnote.weight(.medium)).foregroundStyle(.secondary).textCase(nil)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
             .compactList()
             // The week stays put above the day's list; swipe it for the next or last week.
             .safeAreaInset(edge: .top, spacing: 0) {
-                weekStrip.padding(.vertical, 10).padding(.horizontal, 4)
-                    .panel(radius: 20)
-                    .padding(.horizontal, 12).padding(.bottom, 6)
+                // On the page, not in a box; the page colour behind it so the list scrolls under cleanly.
+                weekStrip.padding(.top, 4).padding(.bottom, 10).padding(.horizontal, 8)
+                    .background { Theme.paper.opacity(0.96).ignoresSafeArea(edges: .top) }
             }
             .navigationTitle(day.formatted(.dateTime.month(.wide).year()))
             .drawerButton()
@@ -81,13 +114,16 @@ struct CalendarScreen: View {
                         Button("Today") { withAnimation(.snappy) { day = Calendar.current.startOfDay(for: .now) } }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) { CalendarsMenu() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { managing = true } label: { Image(systemName: "square.3.layers.3d") }.accessibilityLabel("Calendars")
+                }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { creating = true } label: { Image(systemName: "plus") }.accessibilityLabel("New event")
                 }
             }
             .sheet(item: $editing) { EventEditor(event: $0) }
+            .sheet(isPresented: $managing) { CalendarsSheet() }
             .sheet(isPresented: $creating) { EventEditor(event: nil, day: day) }
             .onChange(of: router.calendarDay, initial: true) {
                 guard let date = router.calendarDay else { return }
@@ -254,18 +290,40 @@ struct EventEditor: View {
     }
 }
 
-/// A row in the day's agenda: time, a bar in the event's color, title.
+/// A row in the agenda, like Home's: start and end in a narrow column, a bar in the event's colour, the title with
+/// its place (or the calendar it's from) underneath. Past events fade.
 struct AgendaRow: View {
     var item: AgendaItem
     var body: some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 1).fill(item.color).frame(width: 3, height: 18)
-            Text(item.title).lineLimit(1)
-                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            Spacer(minLength: 8)
-            Text(item.allDay ? "All day" : item.start.formatted(date: .omitted, time: .shortened))
-                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+        let place = item.location?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = (place?.isEmpty == false ? place : nil) ?? item.calendarName
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                if item.allDay { Text("All day") } else {
+                    Text(item.start.formatted(date: .omitted, time: .shortened)).foregroundStyle(.primary)
+                    Text(item.end.formatted(date: .omitted, time: .shortened))
+                }
+            }
+            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            .frame(width: 64, alignment: .leading)
+            RoundedRectangle(cornerRadius: 2).fill(item.color).frame(width: 4).frame(maxHeight: .infinity)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).lineLimit(2)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                if let detail {
+                    HStack(spacing: 4) {
+                        if place?.isEmpty == false { Image(systemName: "mappin").imageScale(.small) }
+                        Text(detail).lineLimit(1)
+                    }
+                    .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 6)
+        .frame(minHeight: Space.row)
         .opacity(item.end < .now ? 0.45 : 1)
+        .accessibilityElement(children: .combine)
     }
 }

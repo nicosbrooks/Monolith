@@ -7,6 +7,7 @@ import { itemEmoji } from '../lib/util'
 import type { Item, Section } from '../types'
 import { Logo, docMenu } from './Sidebar'
 import { openMenu } from './Overlays'
+import { CacheRow } from './CacheRow'
 
 const PLACES: { id: Section; label: string; Icon: AnyIcon }[] = [
   { id: 'home', label: 'Home', Icon: LayoutGrid },
@@ -136,6 +137,7 @@ export function Rail() {
         </div>
 
         <div className="rl-foot">
+          <CacheRow wide={wide} done={done} />
           <button className={`rl-row ${section === 'trash' && !activeId ? 'on' : ''}`} onClick={() => go('trash')} aria-label="Recently Deleted">
             <span className="rl-ico"><Trash2 size={17} strokeWidth={1.8} /></span>
             {wide && <span className="rl-name">Recently Deleted</span>}

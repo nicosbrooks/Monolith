@@ -185,8 +185,20 @@ test('signing in is linking the phone, and edits made while it is away wait for 
   await page.locator('.qa input').fill('Add a device')
   await expect(page.locator('[cmdk-item][aria-selected=true]')).toHaveText('Add a device')
   await page.keyboard.press('Enter')
-  await expect(page.locator('.held-line')).toContainText(/edits? waits? in the cloud cache/)
-  await expect(page.locator('.held-line')).toContainText('of 20.0 MB')
+  await expect(page.locator('.cache-line')).toContainText(/Cloud cache \S+%/)
+  await expect(page.locator('.cache-line')).toContainText(/edits? waits? for your phone/)
+  await expect(page.locator('.cache-line')).toContainText('of 20 MB')
+  await expect(page.locator('.cache-line .usage-ring')).toBeVisible()
+  // The rail shows the ring too, only while something waits.
+  await expect(page.locator('.rl-cache .usage-ring')).toBeVisible()
+
+  // Emptying the cache keeps the edit here instead, and nothing more goes to the cloud while it's off.
+  await page.locator('.cache-line').getByRole('button', { name: 'Empty' }).click()
+  await page.getByRole('button', { name: 'Empty and turn off' }).click()
+  await expect(page.locator('.cache-line')).toContainText(/edits? waits? in this browser/)
+  await expect(page.locator('.rl-cache')).toHaveCount(0)
+  await page.locator('.cache-line').getByRole('button', { name: 'Use cloud cache' }).click()
+  await expect(page.locator('.cache-line')).toContainText(/edits? waits? for your phone/)
 
   // Back online: the held edit comes first, and once the phone says it has it the cache is empty.
   const mark = p.held.length
@@ -195,7 +207,7 @@ test('signing in is linking the phone, and edits made while it is away wait for 
   const doc = p.held.slice(mark).find((h) => JSON.stringify(h.msg).includes('Written while the phone was away'))!
   expect((doc.msg.recs as { body: string }[])[0].body).toContain('Kept for it in the cloud.')
   p.ws.send(JSON.stringify({ took: Math.max(...p.held.map((h) => h.id)) }))
-  await expect(page.locator('.held-line')).toHaveCount(0)
+  await expect(page.locator('.cache-line')).toHaveCount(0)
   await expect(page.locator('.link-row').first()).toContainText('Connected')
 
   // Nothing readable ever reached the relay.

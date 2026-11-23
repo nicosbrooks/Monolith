@@ -3,7 +3,9 @@ import { AnimatePresence, motion } from 'motion/react'
 import QRCode from 'qrcode'
 import { Check, Copy, Smartphone, X } from 'lucide-react'
 import { formatDistanceToNowStrict } from 'date-fns'
-import { beginPairing, cancelPairing, localRelay, unlink, useLink, type Held } from '../link/link'
+import { beginPairing, cancelPairing, localRelay, setCloudCache, unlink, useLink, waitingHere, type Held } from '../link/link'
+import { UsageRing, percent } from './UsageRing'
+import { fullness } from './CacheRow'
 import { APP_NAME } from '../brand'
 import { confirmDialog } from './Overlays'
 import { toast } from './Toast'
@@ -46,6 +48,7 @@ function LinkBody() {
   const peers = useLink((s) => s.peers)
   const lastSync = useLink((s) => s.lastSync)
   const held = useLink((s) => s.held)
+  const cacheOff = useLink((s) => s.cacheOff)
   const [svg, setSvg] = useState('')
 
   // Show the QR straight away when nothing is linked yet.
@@ -114,7 +117,7 @@ function LinkBody() {
                     {on && lastSync ? ` · synced ${formatDistanceToNowStrict(lastSync, { addSuffix: true })}` : ''}
                     {p.check ? ` · code ${p.check}` : ''}
                   </small>
-                  <HeldLine h={held[p.room]} />
+                  <CacheLine room={p.room} h={held[p.room]} off={!!cacheOff[p.room]} online={on} />
                 </span>
                 <button
                   className="btn sm"
@@ -134,16 +137,45 @@ function LinkBody() {
 
 const mb = (n: number) => (n < 100_000 ? `${Math.max(1, Math.round(n / 1000))} KB` : `${(n / 1_048_576).toFixed(1)} MB`)
 
-/** The cloud cache: edits made here that wait, sealed, for the phone to collect them. */
-function HeldLine({ h }: { h?: Held }) {
+
+/**
+ * The cloud cache, only when there's something to say: a ring for how full it is, what's waiting, and the one thing
+ * you can do about it. Off, edits wait in this browser instead (nothing leaves it until the phone is online).
+ */
+function CacheLine({ room, h, off, online }: { room: string; h?: Held; off: boolean; online: boolean }) {
+  const here = waitingHere(room)
+  if (off) {
+    return (
+      <span className="cache-line">
+        <span>{here && !online ? `${here} ${here === 1 ? 'edit waits' : 'edits wait'} in this browser for your phone` : 'Cloud cache off. Edits wait in this browser while your phone is away.'}</span>
+        <button className="text-btn" onClick={() => setCloudCache(room, true)}>Use cloud cache</button>
+      </span>
+    )
+  }
   if (!h || (!h.n && !h.full)) return null
-  if (h.full === 'full') return <small className="held-line warn">Cloud cache full ({mb(h.bytes)} of {mb(h.max)}). Open {APP_NAME} on your phone to make room.</small>
-  if (h.full === 'down') return <small className="held-line warn">The cloud cache isn’t answering. Edits stay here until your phone is online.</small>
+  const v = fullness(h)
+  const problem = h.full === 'full' ? `Full. Open ${APP_NAME} on your phone to make room.` : h.full === 'down' ? 'Not answering. Edits wait here until your phone is online.' : null
   return (
-    <small className="held-line">
-      {h.n} {h.n === 1 ? 'edit waits' : 'edits wait'} in the cloud cache for your phone · {mb(h.bytes)} of {mb(h.max)}
-      <i style={{ width: `${Math.min(100, (h.bytes / (h.max || 1)) * 100)}%` }} aria-hidden="true" />
-    </small>
+    <span className={`cache-line${problem ? ' warn' : ''}`}>
+      <UsageRing value={v} size={18} label={`Cloud cache ${percent(v)} full`} />
+      <span>
+        <b>Cloud cache {percent(v)}</b>
+        {' · '}
+        {problem ?? `${h.n} ${h.n === 1 ? 'edit waits' : 'edits wait'} for your phone · ${mb(h.bytes)} of ${mb(h.max).replace('.0 ', ' ')}`}
+      </span>
+      <button
+        className="text-btn"
+        onClick={async () =>
+          (await confirmDialog({
+            title: 'Keep edits in this browser only?',
+            body: 'The cloud cache is emptied, and what was waiting there stays in this browser until your phone is online. Nothing is lost.',
+            confirm: 'Empty and turn off',
+          })) && setCloudCache(room, false)
+        }
+      >
+        Empty
+      </button>
+    </span>
   )
 }
 

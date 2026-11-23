@@ -207,7 +207,7 @@ struct AppearancePicker: View {
         let c = Appearance.accent(look: lookID, tint: t.id)
         return ZStack {
             Circle().fill(t.id == "mono" ? AnyShapeStyle(Color.primary) : AnyShapeStyle(c)).frame(width: 30, height: 30)
-            if t.id == "look" { Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.paper) }
+            if t.id == "look" { Image(systemName: "paintpalette").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.paper) }
         }
         .padding(4)
         .overlay { Circle().strokeBorder(Color.primary.opacity(tintID == t.id ? 0.9 : 0), lineWidth: 2) }

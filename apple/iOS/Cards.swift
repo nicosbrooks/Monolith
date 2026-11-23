@@ -67,8 +67,28 @@ struct Panel<Content: View, Trailing: View>: View {
     var tone: Color = .primary
     @ViewBuilder var link: Trailing
     @ViewBuilder var content: Content
+    @Environment(\.plainPanels) private var plain
 
     var body: some View {
+        if plain { flat } else { boxed }
+    }
+
+    /// iPhone: a heading and rows straight on the page.
+    private var flat: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(tone == .primary ? AnyShapeStyle(.secondary) : AnyShapeStyle(tone))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                link.font(.subheadline).foregroundStyle(.secondary)
+            }
+            .padding(.bottom, 2)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var boxed: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(tone)

@@ -409,6 +409,7 @@ struct BlockEditor: View {
             checklist: { setKind(.todo(false)) },
             bullets: { setKind(.bullet) },
             menu: menu,
+            insertMenu: insertMenu,
             hide: hideKeyboard,
             bold: { if let id = focus { lines.views[id]?.toggle(.bold); Haptics.tap() } },
             indent: indent
@@ -630,7 +631,9 @@ struct BlockEditor: View {
 
     // MARK: Slash menu
 
-    private var slashChoices: [SlashMenu.Choice] {
+    private var slashChoices: [SlashMenu.Choice] { slashChoices(for: slashQuery) }
+
+    private func slashChoices(for q: String) -> [SlashMenu.Choice] {
         var all: [SlashMenu.Choice] = [
             .init(id: "h1", label: "Title", symbol: "textformat.size.larger", words: "title heading h1"),
             .init(id: "h2", label: "Heading", symbol: "textformat.size", words: "heading h2"),
@@ -645,16 +648,15 @@ struct BlockEditor: View {
             .init(id: "link", label: "Link", symbol: "link", words: "link url web"),
         ]
         if record != nil { all.insert(.init(id: "record", label: "Record", symbol: "mic", words: "record recording audio"), at: 0) }
-        let q = slashQuery
         guard !q.isEmpty else { return all }
         return all.filter { c in c.label.lowercased().hasPrefix(q) || c.words.split(separator: " ").contains { $0.hasPrefix(q) } }
     }
 
     /// Clears the "/…" that was typed, then makes the line what was picked.
-    private func pick(_ c: SlashMenu.Choice, line id: UUID) {
+    private func pick(_ c: SlashMenu.Choice, line id: UUID, clear: Bool = true) {
         guard let i = index(id) else { return }
         slashID = nil
-        blocks[i].content = AttributedString()
+        if clear { blocks[i].content = AttributedString() }
         focus = id
         Haptics.tap()
         switch c.id {
@@ -714,11 +716,24 @@ struct BlockEditor: View {
             action("Move up", "arrow.up") { move(b.id, -1) },
             action("Move down", "arrow.down") { move(b.id, 1) },
         ]))
-        out.append(UIMenu(title: "Insert", image: UIImage(systemName: "plus"), children: [
-            action("Table", "tablecells") { insert(Block(kind: .table, text: "|  |  |\n| --- | --- |\n|  |  |")) },
-            action("Divider", "minus") { insert(Block(kind: .divider)) },
-        ] + (record == nil ? [] : [action("Recording", "mic") { if let i = focused { recordInto(i, keep: true) } }])))
         return out
+    }
+
+    /// The keyboard bar's +: the same blocks as the "/" menu. On a line with words, the block goes on a new line after it.
+    private func insertMenu() -> [UIMenuElement] {
+        guard let i = focused else { return [] }
+        let id = blocks[i].id
+        let kinds: Set<String> = ["record", "numbered", "quote", "code", "divider", "table", "link"]
+        return slashChoices(for: "").filter { kinds.contains($0.id) }.map { c in
+            UIAction(title: c.label, image: UIImage(systemName: c.symbol)) { _ in
+                guard let at = index(id) else { return }
+                if c.id == "link" || c.id == "divider" || c.id == "table" { return pick(c, line: id, clear: false) }
+                if c.id == "record" { return recordInto(at, keep: true) }
+                if blocks[at].isLine, blocks[at].isEmpty { return pick(c, line: id) }
+                addLine(after: id)
+                if let next = focus { pick(c, line: next) }
+            }
+        }
     }
 
     /// Makes the line a heading, a list item and so on. Choosing what it already is turns it back into body text.

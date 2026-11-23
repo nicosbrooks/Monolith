@@ -5537,22 +5537,42 @@ body {
 .si-linked .btn {
   min-width: 160px;
 }
-.held-line {
-  position: relative;
-  display: block;
-  margin-top: 4px;
-  padding-bottom: 6px;
+
+/* ── Usage ring: how full something is, like a chat's context meter (UsageRing.tsx). ── */
+.usage-ring {
+  flex-shrink: 0;
+}
+.usage-ring-track {
+  stroke: var(--s5);
+}
+.usage-ring-fill {
+  stroke: var(--text-2);
+  transition: stroke-dasharray 0.4s ease;
+}
+.usage-ring.warn .usage-ring-fill {
+  stroke: var(--danger);
+}
+/* The cloud cache under a linked phone, only while something waits in it. */
+.cache-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
   color: var(--text-2);
   font-size: 12.5px;
 }
-.held-line i {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--text-3);
+.cache-line b {
+  font-weight: 600;
+  color: var(--text);
 }
-.held-line.warn {
+.cache-line > span {
+  flex: 1;
+  min-width: 0;
+}
+.cache-line.warn,
+.cache-line.warn b {
   color: var(--danger);
+}
+.rl-pct {
+  font-variant-numeric: tabular-nums;
 }

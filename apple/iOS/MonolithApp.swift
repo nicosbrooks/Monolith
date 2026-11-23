@@ -120,6 +120,18 @@ final class Router {
         askAbout = about
         ask = q
     }
+
+    /// Set to open New › Reminder.
+    var newReminder = false
+
+    /// The conversation going on, open or minimized to a pill.
+    var chat: Chat?
+    var chatOpen = false
+    func endChat() {
+        chat?.stop()
+        chatOpen = false
+        chat = nil
+    }
 }
 
 /// One place to start something new: the + on Home and in the iPad sidebar.
@@ -135,6 +147,7 @@ struct NewMenu<Label: View>: View {
             Button { record() } label: { Text("Recording"); Image(systemName: "mic") }
                 .disabled(recorder.isRecording)
             Button { router.newTask() } label: { Text("Task"); Image(systemName: "checklist") }
+            Button { router.newReminder = true } label: { Text("Reminder"); Image(systemName: "bell") }
             Button { router.createEvent() } label: { Text("Event"); Image(systemName: "calendar.badge.plus") }
         } label: { label }
         .accessibilityLabel("New")
@@ -179,7 +192,7 @@ struct Toasts: ViewModifier {
             .overlay(alignment: .bottom) {
                 if let t = Toaster.shared.current {
                     ToastView(toast: t).id(t.id)
-                        .padding(.horizontal, 14).padding(.bottom, bottom)
+                        .padding(.horizontal, 14).padding(.bottom, bottom + Toaster.shared.lift)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -193,10 +206,12 @@ struct Routes: ViewModifier {
     /// iPad has an Ask place; on iPhone the Ask field lives on Home.
     var askPlace: PadSection = .ask
     @Environment(Router.self) private var router
-    @State private var chat: ChatStart?
+    @Query(filter: #Predicate<Item> { $0.deletedAt == nil }, sort: \Item.updatedAt, order: .reverse) private var items: [Item]
+    @Query(sort: \Event.start) private var events: [Event]
 
     func body(content: Content) -> some View {
-        content
+        @Bindable var router = router
+        return content
             .onChange(of: router.calendarDay) { if router.calendarDay != nil { section = .calendar } }
             .onChange(of: router.showTasks) { if router.showTasks { router.showTasks = false; section = .tasks } }
             .onChange(of: router.showSection) { if let s = router.showSection { router.showSection = nil; section = s } }
@@ -206,24 +221,28 @@ struct Routes: ViewModifier {
             .onChange(of: router.ask) {
                 guard let q = router.ask else { return }
                 router.ask = nil
-                chat = ChatStart(text: q, about: router.askAbout)
+                // A new question starts a new chat (the minimized one, if any, ends).
+                router.chat?.stop()
+                let chat = Chat(about: router.askAbout)
                 router.askAbout = nil
+                router.chat = chat
+                if !q.isEmpty { chat.send(q, items: items, events: events) }
+                router.chatOpen = true
             }
-            .sheet(item: $chat) { ChatView(first: $0.text, about: $0.about) }
+            // Swiping it down minimizes it: the conversation waits as a pill and keeps writing.
+            .sheet(isPresented: $router.chatOpen) { if let chat = router.chat { ChatView(chat: chat) } }
+            .sheet(isPresented: $router.newReminder) { ReminderSheet() }
+            .modifier(ReminderAlerts())
     }
-}
-
-private struct ChatStart: Identifiable {
-    let id = UUID()
-    var text: String
-    var about: Item?
 }
 
 // MARK: - iPhone root
 
 extension EnvironmentValues {
-    /// Set on iPhone: slides the drawer open. Each tab's first screen shows ☰ for it.
+    /// Set on iPhone: slides the drawer open. Each place's first screen shows ☰ for it.
     @Entry var openDrawer: (() -> Void)? = nil
+    /// iPhone: section panels are plain groups on the page, not boxes (one card per screen at most).
+    @Entry var plainPanels = false
 }
 
 extension View {
@@ -244,10 +263,11 @@ private struct DrawerButton: ViewModifier {
     }
 }
 
-/// iPhone: four tabs at the bottom (Home, Tasks, Docs, Calendar) and a drawer behind the page for what you were just
-/// in, your folders and the rest. ☰ or a swipe from the left edge slides the page aside to show it.
+/// iPhone: one place at a time (Home, Tasks, Docs, Calendar) and a drawer behind the page to move between them, with
+/// what you were just in, your folders and the rest. ☰ or a swipe from the left edge slides the page aside to show it.
 struct PhoneRoot: View {
     @Environment(LectureRecorder.self) private var recorder
+    @Environment(Router.self) private var router
     @State private var section: PadSection = .today
     @State private var drawer = false
     @GestureState private var drag: CGFloat = 0
@@ -262,7 +282,8 @@ struct PhoneRoot: View {
                     .frame(maxHeight: .infinity)
                     .opacity(Double(shift / w))
                 tabs
-                    .clipShape(.rect(cornerRadius: shift > 0 ? 44 : 0, style: .continuous))
+                    // The mask reaches past the safe area: clipping to the view's own frame cut the tab bar off at the bottom.
+                    .mask { RoundedRectangle(cornerRadius: shift > 0 ? 44 : 0, style: .continuous).ignoresSafeArea() }
                     .overlay {
                         if shift > 0 {
                             RoundedRectangle(cornerRadius: 44, style: .continuous).strokeBorder(Color.primary.opacity(0.1))
@@ -285,17 +306,43 @@ struct PhoneRoot: View {
         .onChange(of: section) { close() }
     }
 
+    /// The four places, kept alive like tabs were (each keeps its scroll and what's pushed), with one on show.
+    /// No tab bar: the ☰ drawer moves between them, like the Claude app, and Home's composer is the main control.
     private var tabs: some View {
-        TabView(selection: $section) {
-            Tab("Home", systemImage: "house", value: PadSection.today) { TodayView() }
-            Tab("Tasks", systemImage: "checklist", value: PadSection.tasks) { TasksScreen() }
-            Tab("Docs", systemImage: "doc.text", value: PadSection.docs) { DocsView() }
-            Tab("Calendar", systemImage: "calendar", value: PadSection.calendar) { CalendarScreen() }
+        ZStack {
+            place(.today) { TodayView() }
+            place(.tasks) { TasksScreen() }
+            place(.docs) { DocsView() }
+            place(.calendar) { CalendarScreen() }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory(isEnabled: recorder.isRecording) { RecordingAccessory() }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Home shows these above its composer; elsewhere they float here, only while there's one.
+            if section != .today {
+                VStack(spacing: 8) {
+                    ChatPill()
+                    if recorder.isRecording {
+                        RecordingAccessory().frame(height: 52)
+                            .background(Theme.raised, in: .capsule).overlay { Capsule().strokeBorder(Theme.rule) }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, 14).padding(.bottom, 8)
+            }
+        }
+        .animation(.snappy, value: recorder.isRecording)
+        .animation(.snappy, value: router.chat == nil || router.chatOpen)
         .onChange(of: section) { Haptics.tap() }
-        .modifier(Toasts(bottom: recorder.isRecording ? 130 : 80))
+        .modifier(Toasts(bottom: (section == .today ? 96 : 24) + (router.chat == nil ? 0 : 60)))
+        .environment(\.plainPanels, true)
+    }
+
+    private func place<V: View>(_ s: PadSection, @ViewBuilder _ view: () -> V) -> some View {
+        let on = section == s
+        return view()
+            .opacity(on ? 1 : 0)
+            .allowsHitTesting(on)
+            .accessibilityHidden(!on)
+            .zIndex(on ? 1 : 0)
     }
 
     private var edgeDrag: some Gesture {
@@ -342,6 +389,10 @@ private struct Drawer: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    place("Home", "house", .today)
+                    place("Tasks", "checklist", .tasks)
+                    place("Docs", "doc.text", .docs)
+                    place("Calendar", "calendar", .calendar)
                     if !items.isEmpty {
                         HStack {
                             heading("Recents")
@@ -351,6 +402,7 @@ private struct Drawer: View {
                             }
                             .buttonStyle(.plain).foregroundStyle(.primary).font(.subheadline)
                         }
+                        .padding(.top, 18)
                         ForEach(items.prefix(8)) { item in
                             row(item.displayTitle, item.kind == .lecture ? "waveform" : "doc.text") { router.open(item); close() }
                                 .itemMenu(item, folders: folders)
@@ -419,4 +471,23 @@ private struct Drawer: View {
     }
 
     private func go(_ s: PadSection) { section = s; close() }
+
+    /// One of the four places. The one on show has a soft fill, like the selected chat in Claude's drawer.
+    private func place(_ title: String, _ symbol: String, _ s: PadSection) -> some View {
+        let on = section == s
+        return Button { Haptics.tap(); go(s) } label: {
+            HStack(spacing: 16) {
+                Image(systemName: symbol).font(.body).foregroundStyle(on ? .primary : .secondary).frame(width: 24)
+                Text(title).font(.body.weight(on ? .semibold : .regular))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 48)
+            .background(on ? Color.primary.opacity(0.08) : .clear, in: .rect(cornerRadius: 14, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, -12)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
 }

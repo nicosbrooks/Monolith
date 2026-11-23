@@ -16,6 +16,8 @@ final class Toaster {
         var error = false
     }
     private(set) var current: Toast?
+    /// Extra room a screen needs at its foot (a recording's player), so toasts sit above it and never cover a control.
+    var lift: CGFloat = 0
 
     func show(_ title: String, detail: String? = nil, action: (label: String, run: () -> Void)? = nil, error: Bool = false) {
         let t = Toast(title: title, detail: detail, action: action, error: error)

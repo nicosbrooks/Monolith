@@ -138,7 +138,49 @@ struct DocsView: View {
         return [GridItem(.adaptive(minimum: size == .compact ? 150 : 220), spacing: 12)]
     }
 
-    private var grid: some View {
+    @ViewBuilder private var grid: some View {
+        if size == .compact { rows } else { cards }
+    }
+
+    /// iPhone: one plain row per doc, like a chat list. No boxes, and the whole title fits.
+    private var rows: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(sections.enumerated()), id: \.element.name) { i, sec in
+                // Only worth a heading when there's more than one group.
+                if sections.count > 1 {
+                    Text(sec.name).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                        .padding(.top, i == 0 ? 4 : 18).padding(.bottom, 4)
+                }
+                ForEach(sec.items) { item in
+                    NavigationLink(value: item) { DocLine(item: item) }
+                        .buttonStyle(.row)
+                        .matchedTransitionSource(id: item.id, in: zoom)
+                        .itemMenu(item, folders: folders)
+                }
+            }
+        }
+        .animation(.snappy, value: chip)
+    }
+
+    /// The list by when each was last touched: Today, Yesterday, This week, This month, Earlier.
+    private var sections: [(name: String, items: [Item])] {
+        let cal = Calendar.current, now = Date.now
+        func name(_ d: Date) -> String {
+            if cal.isDateInToday(d) { return "Today" }
+            if cal.isDateInYesterday(d) { return "Yesterday" }
+            if let w = cal.date(byAdding: .day, value: -7, to: now), d > w { return "This week" }
+            if let m = cal.date(byAdding: .day, value: -30, to: now), d > m { return "This month" }
+            return "Earlier"
+        }
+        var out: [(name: String, items: [Item])] = []
+        for i in shown {
+            let n = name(i.updatedAt)
+            if out.last?.name == n { out[out.count - 1].items.append(i) } else { out.append((n, [i])) }
+        }
+        return out
+    }
+
+    private var cards: some View {
         LazyVGrid(columns: columns, spacing: 12) {
             ForEach(shown) { item in
                 NavigationLink(value: item) { DocCard(item: item, lines: layout == "list" ? 1 : 3) }
@@ -164,9 +206,11 @@ struct DocsView: View {
 
     private var moreMenu: some View {
         Menu {
-            Picker("Layout", selection: $layout) {
-                Label("Cards", systemImage: "square.grid.2x2").tag("grid")
-                Label("List", systemImage: "list.bullet").tag("list")
+            if size != .compact { // iPhone is always a list
+                Picker("Layout", selection: $layout) {
+                    Label("Cards", systemImage: "square.grid.2x2").tag("grid")
+                    Label("List", systemImage: "list.bullet").tag("list")
+                }
             }
             Section {
                 Button("New folder", systemImage: "folder.badge.plus") { folderName = ""; naming = true }
@@ -258,15 +302,18 @@ struct PageEmoji: View {
 /// Read-only Markdown, drawn the same way the editor draws it. Used for study notes.
 struct MarkdownBlocks: View {
     var markdown: String
+    /// Chat answers: a little more air between lines and paragraphs, so long answers read easily.
+    var roomy = false
 
     var body: some View {
         let blocks = Block.parse(markdown).filter { $0.kind != .text || !$0.plain.trimmingCharacters(in: .whitespaces).isEmpty }
         let nums = Block.numbers(blocks)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: roomy ? 14 : 10) {
             ForEach(blocks.indices, id: \.self) { i in
                 block(blocks[i], number: nums[i]).padding(.leading, CGFloat(blocks[i].level) * 22)
             }
         }
+        .lineSpacing(roomy ? 3 : 0)
         .textSelection(.enabled)
     }
 
@@ -295,5 +342,36 @@ struct MarkdownBlocks: View {
         case .image: MarkdownImage(source: b.text)
         case .text: text
         }
+    }
+}
+
+/// A doc or recording in iPhone's Docs list: icon, name, first words, and when.
+private struct DocLine: View {
+    let item: Item
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Group {
+                if let e = item.displayEmoji { Text(e) }
+                else { Image(systemName: item.kind == .lecture ? "waveform" : "doc.text")
+                    .foregroundStyle(item.kind == .lecture ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)) }
+            }
+            .font(.body).frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(item.displayTitle).font(.body.weight(.medium)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(item.kind == .lecture && item.duration > 0 ? item.duration.clock : item.updatedAt.shortRelative)
+                        .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                let preview = item.previewLines(1).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !preview.isEmpty {
+                    Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                } else if item.kind == .lecture {
+                    Text("No transcript yet").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, 10)
+        .contentShape(.rect)
     }
 }

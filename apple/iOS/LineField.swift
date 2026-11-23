@@ -221,11 +221,18 @@ struct LineField: UIViewRepresentable {
                 UIDeferredMenuElement.uncached { [weak self] done in done(self?.parent.events.menu() ?? []) },
             ]))
             format.accessibilityLabel = "Format"
+            // Insert: the blocks the "/" menu offers, for anyone who doesn't know to type "/".
+            let insert = UIBarButtonItem(image: UIImage(systemName: "plus.circle"), menu: UIMenu(children: [
+                UIDeferredMenuElement.uncached { [weak self] done in done(self?.parent.events.insertMenu() ?? []) },
+            ]))
+            insert.accessibilityLabel = "Insert"
             let out = item("decrease.indent", "Outdent") { [weak self] in self?.parent.events.indent(-1) }
             let into = item("increase.indent", "Indent") { [weak self] in self?.parent.events.indent(1) }
             indents = [out, into]
             bar.items = [
+                insert,
                 format,
+                item("bold", "Bold") { [weak self] in self?.parent.events.bold() },
                 item("checklist", "Checklist") { [weak self] in self?.parent.events.checklist() },
                 item("list.bullet", "Bulleted list") { [weak self] in self?.parent.events.bullets() },
                 .flexibleSpace(),
@@ -254,6 +261,7 @@ struct LineEvents {
     var checklist: () -> Void
     var bullets: () -> Void
     var menu: () -> [UIMenuElement]
+    var insertMenu: () -> [UIMenuElement]
     var hide: () -> Void
     var bold: () -> Void
     var indent: (Int) -> Void

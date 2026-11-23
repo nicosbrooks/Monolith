@@ -84,6 +84,16 @@ final class DeviceCalendars {
         version += 1
     }
 
+    /// A new calendar on this iPhone (in iCloud when that's where new events go), so it shows in Apple's Calendar too.
+    @discardableResult func create(_ name: String, color: Color) -> Bool {
+        guard on, let source = store.defaultCalendarForNewEvents?.source ?? store.sources.first(where: { $0.sourceType == .local }) else { return false }
+        let c = EKCalendar(for: .event, eventStore: store)
+        c.title = name; c.source = source; c.cgColor = UIColor(color).cgColor
+        do { try store.saveCalendar(c, commit: true) } catch { return false }
+        reload()
+        return true
+    }
+
     private func reload() {
         guard on else { return }
         calendars = store.calendars(for: .event).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -124,25 +134,84 @@ struct ColorSwatches: View {
     }
 }
 
-/// Show or hide calendars. The iPhone's own calendars appear after one tap.
-struct CalendarsMenu: View {
+/// Every calendar in one place: Monolith's own, the iPhone's with a toggle each, a new one, or one to subscribe to.
+struct CalendarsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     private var device: DeviceCalendars { .shared }
+    @State private var naming = false
+    @State private var name = ""
+    @State private var subscribing = false
+    @State private var link = ""
+
+    private func row(_ title: String, color: Color, detail: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            Circle().fill(color).frame(width: 10, height: 10).frame(width: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
     var body: some View {
-        Menu {
-            if device.on {
-                Section("On this iPhone") {
-                    ForEach(device.calendars, id: \.calendarIdentifier) { c in
-                        Toggle(isOn: Binding(
-                            get: { !device.hidden.contains(c.calendarIdentifier) },
-                            set: { v in if v { device.hidden.remove(c.calendarIdentifier) } else { device.hidden.insert(c.calendarIdentifier) } }
-                        )) { Label { Text(c.title) } icon: { Image(systemName: "circle.fill").foregroundStyle(Color(cgColor: c.cgColor)) } }
+        NavigationStack {
+            List {
+                Section {
+                    row("Monolith", color: EventColor.color("blue"), detail: "Your events here, synced with your computer")
+                }
+                if device.on {
+                    Section("On this iPhone") {
+                        ForEach(device.calendars, id: \.calendarIdentifier) { c in
+                            Toggle(isOn: Binding(
+                                get: { !device.hidden.contains(c.calendarIdentifier) },
+                                set: { v in Haptics.tap(); if v { device.hidden.remove(c.calendarIdentifier) } else { device.hidden.insert(c.calendarIdentifier) } }
+                            )) { row(c.title, color: Color(cgColor: c.cgColor), detail: c.source.title) }
+                        }
+                    }
+                    Section {
+                        Button { naming = true } label: { Label("New calendar", systemImage: "plus") }
+                        Button { subscribing = true } label: { Label("Subscribe by link", systemImage: "link") }
+                    }
+                } else {
+                    Section {
+                        Button { Task { await device.turnOn() } } label: { Label("Show my iPhone calendars", systemImage: "calendar.badge.plus") }
+                    } footer: { Text("Read on this iPhone only. They never leave it.") }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper)
+            .navigationTitle("Calendars")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                if device.on {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu { Button("Stop showing iPhone calendars", systemImage: "eye.slash") { device.turnOff() } } label: { Image(systemName: "ellipsis") }
                     }
                 }
-                Button("Stop showing them", systemImage: "eye.slash") { device.turnOff() }
-            } else {
-                Button("Show my other calendars", systemImage: "calendar.badge.plus") { Task { await device.turnOn() } }
             }
-        } label: { Image(systemName: "square.3.layers.3d") }
-        .accessibilityLabel("Calendars")
+            .alert("New calendar", isPresented: $naming) {
+                TextField("Name", text: $name)
+                Button("Cancel", role: .cancel) { name = "" }
+                Button("Create") {
+                    let n = name.trimmingCharacters(in: .whitespaces); name = ""
+                    if device.create(n, color: EventColor.color("teal")) { Toaster.shared.show("Calendar added", detail: n) }
+                    else { Toaster.shared.show("Couldn't add the calendar", error: true) }
+                }
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            } message: { Text("Made on this iPhone, so it shows in Apple's Calendar too.") }
+            .alert("Subscribe by link", isPresented: $subscribing) {
+                TextField("webcal:// or https:// link", text: $link).keyboardType(.URL).textInputAutocapitalization(.never)
+                Button("Cancel", role: .cancel) { link = "" }
+                Button("Subscribe") {
+                    var l = link.trimmingCharacters(in: .whitespaces); link = ""
+                    if l.hasPrefix("https://") { l = "webcal://" + l.dropFirst(8) } else if l.hasPrefix("http://") { l = "webcal://" + l.dropFirst(7) }
+                    if let u = URL(string: l), u.scheme == "webcal" { openURL(u) }
+                }
+                .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
+            } message: { Text("iOS asks to confirm, then the calendar appears here.") }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

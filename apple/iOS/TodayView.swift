@@ -89,8 +89,30 @@ struct TodayView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .drawerButton()
-            // iPhone: the Ask field sits above the tabs, with + for something new and the mic to record.
-            .safeAreaInset(edge: .bottom, spacing: 0) { if compact { HomeComposer().padding(.horizontal, 14).padding(.bottom, 8) } }
+            // iPhone: the composer is the main control (no tab bar), with + for something new and the mic to record.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if compact {
+                    VStack(spacing: 8) {
+                        ChatPill()
+                        if recorder.isRecording {
+                            RecordingAccessory().frame(height: 52)
+                                .background(Theme.raised, in: .capsule).overlay { Capsule().strokeBorder(Theme.rule) }
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        HomeComposer()
+                    }
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+                    .padding(.top, 20)
+                    // The page fades in behind the composer, so rows never show through its chips and pills.
+                    .background {
+                        LinearGradient(stops: [.init(color: Theme.paper.opacity(0), location: 0), .init(color: Theme.paper.opacity(0.92), location: 0.35), .init(color: Theme.paper, location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                            .ignoresSafeArea()
+                    }
+                    .animation(.snappy, value: recorder.isRecording)
+                    .animation(.snappy, value: router.chat == nil || router.chatOpen)
+                }
+            }
             .navigationDestination(for: Item.self) { ItemDetail(item: $0).navigationTransition(.zoom(sourceID: $0.id, in: zoom)) }
             .task(id: stamp) {
                 // Typing changes a note several times a second; wait for a pause before rescanning.
@@ -189,16 +211,15 @@ struct TodayView: View {
     // MARK: Now: the event you're in, or the next one soon, with what you'd want to do about it.
 
     @ViewBuilder private func nowCard(_ now: Date) -> some View {
-        let current = todays.first { !$0.allDay && $0.start <= now && $0.end > now }
-        let next = todays.first { !$0.allDay && $0.start > now && $0.start.timeIntervalSince(now) < 90 * 60 }
-        if let e = current ?? next {
-            let live = current != nil
+        if let e = focus(now) {
+            let live = e.start <= now
             let minutes = Int(((live ? e.end : e.start).timeIntervalSince(now) / 60).rounded(.up))
+            let label = live ? "Now · \(minutes) min left" : minutes <= 90 ? "Next · in \(minutes) min" : "Later today · \(e.start.formatted(date: .omitted, time: .shortened))"
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     Circle().fill(live ? Color.red : e.color).frame(width: 8, height: 8)
                         .phaseAnimator(live ? [1.0, 0.35] : [1.0]) { c, o in c.opacity(o) } animation: { _ in .easeInOut(duration: 1) }
-                    Text(live ? "Now · \(minutes) min left" : "Next · in \(minutes) min")
+                    Text(label)
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
                     if let place = e.location, !place.isEmpty {
@@ -232,6 +253,11 @@ struct TodayView: View {
         }
     }
 
+    /// The one event the card is about: the one you're in, else the next one today. Calendar below leaves it out.
+    private func focus(_ now: Date) -> AgendaItem? {
+        todays.first { !$0.allDay && $0.start <= now && $0.end > now } ?? todays.first { !$0.allDay && $0.start > now }
+    }
+
     private func recordNow(_ title: String) {
         let l = Item(.lecture, title: "\(title) · \(Date.now.formatted(.dateTime.month(.abbreviated).day()))")
         ctx.insert(l)
@@ -251,8 +277,9 @@ struct TodayView: View {
 
     /// What's left today, or the next thing coming if today is done.
     private var comingUp: [AgendaItem] {
-        let left = todays.filter { $0.allDay || $0.end > .now }
-        return Array((left.isEmpty ? upcoming.prefix(1) : left.prefix(3)))
+        let shown = focus(.now)?.id
+        let left = todays.filter { ($0.allDay || $0.end > .now) && $0.id != shown }
+        return Array((left.isEmpty ? upcoming.prefix(shown == nil ? 1 : 0) : left.prefix(3)))
     }
 
     private var greeting: some View {
@@ -265,27 +292,40 @@ struct TodayView: View {
         }
     }
 
-    /// The docs you were just in, as cards in one row, like the web's Recent.
-    private var recentRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Recent").font(.subheadline.weight(.semibold))
-                    .contentShape(.rect)
-                Spacer()
+    /// The docs you were just in. iPhone: plain rows, like a chat list. iPad: cards in one row, like the web's Recent.
+    @ViewBuilder private var recentRow: some View {
+        if compact {
+            Panel(title: "Recent") {
                 Button("See all") { DocsView.show(folder: nil); router.showSection = .docs }
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(items.prefix(8)) { item in
-                        NavigationLink(value: item) { DocCard(item: item).frame(width: compact ? 200 : 240) }
-                            .buttonStyle(.card)
-                            .matchedTransitionSource(id: item.id, in: zoom)
-                            .itemMenu(item)
-                    }
+            } content: {
+                ForEach(items.prefix(4)) { item in
+                    NavigationLink(value: item) { RecentLine(item: item) }
+                        .buttonStyle(.row)
+                        .matchedTransitionSource(id: item.id, in: zoom)
+                        .itemMenu(item)
                 }
             }
-            .scrollClipDisabled()
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Recent").font(.subheadline.weight(.semibold))
+                        .contentShape(.rect)
+                    Spacer()
+                    Button("See all") { DocsView.show(folder: nil); router.showSection = .docs }
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(items.prefix(8)) { item in
+                            NavigationLink(value: item) { DocCard(item: item).frame(width: 240) }
+                                .buttonStyle(.card)
+                                .matchedTransitionSource(id: item.id, in: zoom)
+                                .itemMenu(item)
+                        }
+                    }
+                }
+                .scrollClipDisabled()
+            }
         }
     }
 
@@ -437,16 +477,37 @@ private extension String {
     var nonEmptyOrNil: String? { isEmpty ? nil : self }
 }
 
-/// Home's field above the tabs: + (Doc, Recording, Task, Event), "Ask or search", and the mic to start recording.
+/// Home's composer at the foot of the screen: + (Doc, Recording, Task, Event), "Ask or search", and the mic to start recording.
 /// Once something's typed the mic becomes Send, which asks the assistant.
 private struct HomeComposer: View {
     @Environment(\.modelContext) private var ctx
     @Environment(Router.self) private var router
     @Environment(LectureRecorder.self) private var recorder
     @Query(filter: #Predicate<Item> { $0.deletedAt == nil }, sort: \Item.updatedAt, order: .reverse) private var items: [Item]
+    @Query private var todos: [Todo]
+    @Query(sort: \Event.start) private var events: [Event]
     @State private var text = ""
     @FocusState private var focused: Bool
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Ways into a conversation, built from what's really here (a recording with words, a long doc, open tasks,
+    /// tomorrow's events). Shown only while the field is empty and focused; a tap asks, with the doc as context.
+    private struct Starter: Hashable { var q: String; var about: Item? }
+    private var starters: [Starter] {
+        guard Assistant.isAvailable else { return [] }
+        func name(_ i: Item) -> String { let t = i.displayTitle; return t.count > 28 ? String(t.prefix(26)) + "…" : t }
+        var out: [Starter] = []
+        if let rec = items.first(where: { $0.kind == .lecture && !$0.transcript.isEmpty }) {
+            out.append(Starter(q: "Summarize \u{201C}\(name(rec))\u{201D}", about: rec))
+        }
+        if !Todos.open(todos).isEmpty { out.append(Starter(q: "What\u{2019}s due this week?")) }
+        let cal = Calendar.current
+        if events.contains(where: { cal.isDateInTomorrow($0.start) }) { out.append(Starter(q: "What\u{2019}s on tomorrow?")) }
+        if let doc = items.first(where: { $0.kind == .doc && $0.body.count > 240 }) {
+            out.append(Starter(q: "Quiz me on \u{201C}\(name(doc))\u{201D}", about: doc))
+        }
+        return Array(out.prefix(3))
+    }
     private var empty: Bool { query.isEmpty }
 
     /// What the words could be, best guess first: Return does the first.
@@ -468,6 +529,27 @@ private struct HomeComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if focused && empty && !starters.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(starters, id: \.self) { s in
+                            Button { focused = false; router.ask(question: s.q, about: s.about) } label: {
+                                HStack(spacing: 7) {
+                                    MarkIcon(size: 13).foregroundStyle(.secondary)
+                                    Text(s.q).font(.subheadline).lineLimit(1)
+                                }
+                                .padding(.horizontal, 14).frame(height: 38)
+                                .background(Theme.raised, in: .capsule)
+                                .overlay { Capsule().strokeBorder(Theme.rule) }
+                            }
+                            .buttonStyle(.card)
+                        }
+                    }
+                    .padding(.horizontal, 2).padding(.vertical, 2)
+                }
+                .scrollClipDisabled()
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if focused && !empty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -484,6 +566,7 @@ private struct HomeComposer: View {
             field
         }
         .animation(.snappy(duration: 0.22), value: focused && !empty)
+        .animation(.snappy(duration: 0.22), value: focused)
     }
 
     private var field: some View {
@@ -511,7 +594,9 @@ private struct HomeComposer: View {
             .accessibilityLabel(empty ? "Record" : "Go")
         }
         .padding(6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 28, style: .continuous))
+        // Solid, with one hairline: nothing on the page shows through the composer.
+        .background(Theme.raised, in: .rect(cornerRadius: 28, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Theme.rule) }
         .animation(.snappy(duration: 0.2), value: empty)
         .onChange(of: focused) { if focused { Assistant.warm() } }
         .onAppear { if router.focusAsk { router.focusAsk = false; focused = true } }
@@ -530,19 +615,20 @@ private struct HomeComposer: View {
             switch intent {
             case .task: return ("checklist", "Task" + (when.map { " · \($0)" } ?? ""))
             case .event: return ("calendar.badge.plus", "Event" + (when.map { " · \($0)" } ?? ""))
-            case .ask: return ("sparkle", "Ask")
+            case .ask: return ("mono.mark", "Ask")
             case .doc: return ("doc.badge.plus", "New doc")
             case .open(let item): return (item.kind == .lecture ? "waveform" : "doc.text", item.displayTitle)
             }
         }()
         return HStack(spacing: 6) {
-            Image(systemName: symbol).font(.footnote.weight(.semibold))
+            if symbol == "mono.mark" { MarkIcon(size: 14) } else { Image(systemName: symbol).font(.footnote.weight(.semibold)) }
             Text(label).font(.subheadline.weight(first ? .semibold : .regular)).lineLimit(1)
             if first { Image(systemName: "return").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 14).frame(height: 38)
         .foregroundStyle(first ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .background(Theme.raised, in: .capsule)
+        .overlay { Capsule().strokeBorder(Theme.rule) }
     }
 
     private func run(_ intent: Intent) {
@@ -591,5 +677,22 @@ private struct HomeComposer: View {
         recorder.start(l)
         router.open(l)
         Haptics.success()
+    }
+}
+
+/// A recent doc or recording on iPhone's Home: its icon, its name, and when it was last touched.
+private struct RecentLine: View {
+    let item: Item
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: item.kind == .lecture ? "waveform" : "doc.text")
+                .font(.body).foregroundStyle(item.kind == .lecture ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .frame(width: 22)
+            Text(item.displayTitle).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(item.updatedAt.formatted(Calendar.current.isDateInToday(item.updatedAt) ? .dateTime.hour().minute() : .dateTime.month(.abbreviated).day()))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: Space.row).contentShape(.rect)
     }
 }

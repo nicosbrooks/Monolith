@@ -123,7 +123,7 @@ struct AskScreen: View {
         if Assistant.isAvailable {
             Button { send() } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "sparkle").foregroundStyle(.tint).frame(width: 22)
+                    MarkIcon(size: 20).foregroundStyle(.tint).frame(width: 22)
                     Text("Ask \u{201C}\(query)\u{201D}").lineLimit(2).multilineTextAlignment(.leading)
                     Spacer(minLength: 6)
                     Image(systemName: "return").font(.footnote).foregroundStyle(.tertiary)
