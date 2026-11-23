@@ -29,9 +29,8 @@ struct MonolithApp: App {
                 .environment(link)
                 .onOpenURL { url in
                     // The Camera app opens monolith://pair links from the QR code on a computer.
-                    if let r = PairRequest(url: url) { link.pairState = .confirm; link.request = r }
+                    if let r = PairRequest(url: url) { PairPresenter.show(r) }
                 }
-                .sheet(item: $link.request) { PairSheet(request: $0).environment(link) }
                 .onChange(of: phase) {
                     if phase == .active { link.resume() }
                     PhoneLink.shared.sendAgenda()

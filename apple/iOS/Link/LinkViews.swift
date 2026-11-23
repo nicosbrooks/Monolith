@@ -222,8 +222,7 @@ struct ScanSheet: View {
         }
         Haptics.success()
         dismiss()
-        link.pairState = .confirm
-        link.request = r
+        PairPresenter.show(r)
     }
 }
 
@@ -262,7 +261,6 @@ private struct QRScanner: UIViewControllerRepresentable {
 /// Shown after a code is scanned (in the app, or by the Camera opening a monolith:// link).
 struct PairSheet: View {
     @Environment(Linker.self) private var link
-    @Environment(\.dismiss) private var dismiss
     let request: PairRequest
 
     var body: some View {
@@ -298,20 +296,20 @@ struct PairSheet: View {
                 case .confirm:
                     Button { Haptics.tap(); link.pair(request) } label: { Text("Link").frame(maxWidth: .infinity) }
                         .buttonStyle(.glassProminent).controlSize(.large)
+                        .foregroundStyle(Color(uiColor: .systemBackground)) // the tint is the text color; the label needs the opposite (as in Setup)
                     Button("Cancel") { close() }.foregroundStyle(.secondary)
                 case .linking:
                     Button("Cancel") { close() }.foregroundStyle(.secondary)
                 case .linked, .failed:
                     Button { close() } label: { Text("Done").frame(maxWidth: .infinity) }
                         .buttonStyle(.glassProminent).controlSize(.large)
+                        .foregroundStyle(Color(uiColor: .systemBackground)) // the tint is the text color; the label needs the opposite (as in Setup)
                 }
             }
             .padding(.horizontal, 24).padding(.bottom, 20)
         }
         .tint(.primary)
         .animation(.snappy, value: link.pairState)
-        .presentationDetents([.height(link.pendingCheck != nil && link.pairState == .linked ? 430 : 360)])
-        .interactiveDismissDisabled(link.pairState == .linking)
     }
 
     private var title: String {
@@ -332,9 +330,86 @@ struct PairSheet: View {
         }
     }
 
-    private func close() {
-        link.request = nil
-        dismiss()
+    // PairPresenter takes the sheet down once the request is gone.
+    private func close() { link.request = nil }
+}
+
+/// Opens the pairing sheet over whatever is on screen. A SwiftUI sheet on the app's root can't open while another
+/// sheet is up (Settings, where "Link a computer" lives, or an open item), so a scanned code used to show nothing.
+@MainActor
+enum PairPresenter {
+    private static weak var host: UIViewController?
+
+    static func show(_ r: PairRequest) {
+        let link = Linker.shared
+        if link.request != nil, link.pairState == .linking { return } // one at a time: finish or cancel the current one
+        link.pairState = .confirm
+        link.request = r
+        if let host, host.presentingViewController != nil, !host.isBeingDismissed { return } // already up: shows the new code
+        // The scanner may still be closing; wait for it so there's something steady to present from.
+        present(attempt: 0)
+    }
+
+    private static func present(attempt: Int) {
+        guard Linker.shared.request != nil else { return }
+        guard let top = topController(), !top.isBeingDismissed, !top.isBeingPresented, top.transitionCoordinator == nil else {
+            if attempt < 20 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { present(attempt: attempt + 1) } }
+            return
+        }
+        let vc = UIHostingController(rootView: PairHost().environment(Linker.shared))
+        vc.view.backgroundColor = .clear
+        if let sheet = vc.sheetPresentationController {
+            sheet.detents = [.custom(identifier: .init("pair")) { _ in height }]
+            sheet.prefersGrabberVisible = false
+            sheet.delegate = Dismissal.shared
+        }
+        host = vc
+        top.present(vc, animated: true)
+    }
+
+    /// Taller once linked, to fit the check code.
+    private static var height: CGFloat { Linker.shared.pendingCheck != nil && Linker.shared.pairState == .linked ? 430 : 360 }
+
+    /// Keeps the sheet's height and swipe-to-close in step with the pairing.
+    static func update() {
+        guard let host else { return }
+        host.isModalInPresentation = Linker.shared.pairState == .linking
+        if let sheet = host.sheetPresentationController { sheet.animateChanges { sheet.invalidateDetents() } }
+    }
+
+    static func close() {
+        guard let host, host.presentingViewController != nil, !host.isBeingDismissed else { return }
+        host.dismiss(animated: true)
+    }
+
+    private static func topController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        var vc = scene?.keyWindow?.rootViewController ?? scene?.windows.first?.rootViewController
+        while let next = vc?.presentedViewController, !next.isBeingDismissed { vc = next }
+        return vc
+    }
+
+    /// A swipe down closes it like Cancel does.
+    private final class Dismissal: NSObject, UISheetPresentationControllerDelegate {
+        static let shared = Dismissal()
+        func presentationControllerDidDismiss(_ c: UIPresentationController) { Linker.shared.request = nil }
+    }
+}
+
+private struct PairHost: View {
+    @Environment(Linker.self) private var link
+    @AppStorage("appearance") private var appearance = "dark"
+
+    var body: some View {
+        Group {
+            if let r = link.request { PairSheet(request: r).id(r.id) } else { Color.clear }
+        }
+        .lookTint()
+        .preferredColorScheme(appearance == "light" ? .light : appearance == "system" ? nil : .dark)
+        .onChange(of: link.pairState) { PairPresenter.update() }
+        .onChange(of: link.pendingCheck) { PairPresenter.update() }
+        .onChange(of: link.request == nil) { if link.request == nil { PairPresenter.close() } }
     }
 }
 
