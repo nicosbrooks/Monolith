@@ -2,6 +2,8 @@
 
 The project folder is still named `socratic/`. It is a git repo pushed to github.com/nicosbrooks/Monolith (`main`); commit only when asked. The web app is React + Vite (typecheck: `npx tsc -b`), the iOS/iPad/Watch app is SwiftUI (`apple/`, XcodeGen), and the relay is a Cloudflare Worker (`relay/`).
 
+> **Nov 22 2026: product focus changed.** Monolith is now about capture and recall ("remembers your day, privately"). [PRODUCT.md](PRODUCT.md) sets the milestones, and they replace the order of "Roadmap to 1.0" below. Older sections stay as history. Nothing was removed. Parked areas (folder/GitHub/Drive storage, extra model engines, the Watch app, the files platform work in Next steps › 2) get no new work for now.
+
 ## Ground rules from the user
 - **localhost:5199 holds the user's real data.** Never write to it, including through a second store instance in the browser preview. Test on **5210** (launch config `monolith-test`).
 - Never log in or enter credentials. `wrangler login` and deploying are the user's to do.
@@ -739,3 +741,17 @@ The user wants the website to open on a sign-in, and edits made online to wait i
 - Checked in the simulator: Reminder flow and permission, Ask chip and chat pill marks, streaming bold, the empty recording page, importing audio, the player (play, ±15, scrub) and toasts above it.
 - Not checked: transcription and the lit transcript line (the simulator has no speech models; its mic is off and was left off), Write summary on a recording, light mode (the app's own Appearance is set to dark), the Now card with a real event, and iPad.
 - Then: Calendar (plain week strip, a week of agenda by day, richer rows, a Calendars sheet with New calendar and Subscribe by link), Docs grouped by date on iPhone, and the task editor as a page with due chips. Checked in the simulator: adding an event, the rows, the Calendars sheet (iPhone calendar access left ungranted, so the toggles, New calendar and Subscribe weren't exercised), Docs groups, the editor and its Tomorrow chip; Home's Next card showed the test event.
+
+## Nov 22: recordings offer the tasks and dates said in them (PRODUCT.md milestone 3, web)
+- **`src/lib/found.ts`** reads a transcript two ways into one list (`LectureData.found`, read again when `foundSig` changes):
+  - **Rules (`ruleFind`)**, which run as soon as a transcript is done, with no model. They find dated commitments (`findDatedCommitments`: deadlines become tasks, exams and meetings become events) and plain asks ("remember to…", "don't forget to…", "make sure to…", "you need to…", "follow up with…"). "Please" and "you should" were left out on purpose because lectures are full of them. Relative dates are read from the recording's `createdAt`, not from today.
+  - **The assistant (`aiFind`)**, which runs after Write notes. It's asked for `TASK | what | when | [mm:ss]` lines, and each line is kept only if `ground()` finds its words in the transcript within 90 s of the given time. Invented items are dropped.
+  - `mergeFound` keeps answers already given and doesn't double up rules and assistant results.
+- **The recording page** (`src/components/Found.tsx`) shows "Found in this recording" under the title: plain rows with the title, when, the quote and its timestamp (click to jump), plus **Dismiss** and **Add task / Add to calendar**. Both offer Undo, and rows also have a right-click menu. The list only shows unanswered items, so it disappears once all are answered.
+- **The notes prompt no longer writes a "To do" section** (the list replaces it, so it isn't shown twice). The toast says "Write notes", not "Write study notes".
+- **Tasks** gained `at` and `quote`, with `docId` set to the recording. The task's chip reads "Recording · 0:30" and opens the recording at that line (`openRecordingAt` in `lib/recordNext.ts`). The open task editor shows the quote. Events made from a recording keep the quote in their notes and link to the recording.
+- **Sync:** `at`/`quote` travel on task records. The phone doesn't know them yet, so an incoming task keeps the web's copy while its `docId` is unchanged. `found` lives on the lecture, and incoming lecture records already keep the web's other lecture fields.
+- **Verified:** `npm run check` (new `npm run test:found`, 16 checks) and all 35 Playwright tests, including a new end-to-end test of the whole loop. Screenshots were taken on a throwaway origin: desktop recording page, Tasks, and phone width.
+  - The two link tests need a build without `.env.local`'s hosted relay: `VITE_RELAY_URL= npm run build`.
+- **Not verified:** the assistant pass with a real model in Chrome. Its parsing and grounding are unit-tested; whether Gemma follows the line format well is not. Nothing was tested on iOS.
+- **Next:** iOS shows nothing of this yet (port `found.ts` to Swift, or read `found` from the synced lecture). Home doesn't surface unanswered items yet (milestone 5). Note: `src/ai/suggestions.ts` (`useRuleSuggestions`) isn't used anywhere.

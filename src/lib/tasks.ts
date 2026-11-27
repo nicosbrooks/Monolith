@@ -50,6 +50,14 @@ export function addTask(line: string, extra: Partial<Pick<Task, 'docId' | 'notes
   return t
 }
 
+/** Make a task with its fields already read (a task found in a recording). */
+export function putNewTask(fields: Pick<Task, 'title'> & Partial<Pick<Task, 'due' | 'allDay' | 'notes' | 'docId' | 'at' | 'quote'>>): Task {
+  const now = Date.now()
+  const t: Task = { id: uid(), done: false, createdAt: now, updatedAt: now, ...fields }
+  useStore.setState((s) => ({ tasks: [t, ...s.tasks] }))
+  return t
+}
+
 export function updateTask(id: string, patch: Partial<Omit<Task, 'id' | 'createdAt'>>) {
   useStore.setState((s) => ({ tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...patch, updatedAt: Date.now() } : t)) }))
 }

@@ -15,7 +15,9 @@ import { liveTranscribe, transcribe, type Live } from '../ai/stt'
 import { chat, enqueue, ensureAI, isReady, SYSTEM } from '../ai/llm'
 import { formatDuration, mdToHtml } from '../lib/util'
 import { toast, toastError } from '../components/Toast'
-import { takeRecordWhenOpened, takeTranscribeWhenOpened, willRecordWhenOpened } from '../lib/recordNext'
+import { takeRecordWhenOpened, takeSeekWhenOpened, takeTranscribeWhenOpened, willRecordWhenOpened } from '../lib/recordNext'
+import { AI_FIND_PROMPT, aiFind, mergeFound, ruleFind, transcriptSig } from '../lib/found'
+import { FoundList } from '../components/Found'
 
 export function LectureView({ item }: { item: Item }) {
   const st = useStore.getState()
@@ -65,6 +67,30 @@ export function LectureView({ item }: { item: Item }) {
       live = false
     }
   }, [item.id]) // eslint-disable-line
+
+  // Once there's a finished transcript, read it for tasks and dates with rules: instant, and no model needed. A new
+  // transcript (Record again, Transcribe again) is read again; answers already given are kept.
+  const sig = lec.status === 'done' && lec.transcript.length ? transcriptSig(lec.transcript) : ''
+  useEffect(() => {
+    if (!sig || lec.foundSig === sig) return
+    setLec({ found: mergeFound(lec.found, ruleFind(lec.transcript, new Date(item.createdAt))), foundSig: sig })
+  }, [sig]) // eslint-disable-line
+
+  // Opened from a task's source: jump to the moment it was said, in the transcript and the audio.
+  useEffect(() => {
+    const go = (e?: Event) => {
+      if (e && (e as CustomEvent).detail !== item.id) return
+      const at = takeSeekWhenOpened(item.id)
+      if (at === undefined) return
+      setTab('transcript')
+      setT(at)
+      if (audioRef.current) audioRef.current.currentTime = at
+      requestAnimationFrame(() => document.querySelector('.rc-seg.now')?.scrollIntoView({ block: 'center' }))
+    }
+    go()
+    window.addEventListener('monolith:seek', go)
+    return () => window.removeEventListener('monolith:seek', go)
+  }, [item.id, audioUrl]) // eslint-disable-line
 
   // Made by an "Upload audio" button: the audio is already saved, so show it and transcribe it straight away.
   useEffect(() => {
@@ -117,7 +143,7 @@ export function LectureView({ item }: { item: Item }) {
         stopAll()
         if (lines.length) {
           setLec({ hasAudio: true, duration: accumulated.current, transcript: lines, status: 'done' })
-          toast('Transcript ready', isReady() ? { action: { label: 'Write study notes', run: () => generate() } } : {})
+          toast('Transcript ready', isReady() ? { action: { label: 'Write notes', run: () => generate() } } : {})
         } else {
           setLec({ hasAudio: true, duration: accumulated.current, status: 'idle' })
           runTranscribe(blob)
@@ -212,7 +238,7 @@ export function LectureView({ item }: { item: Item }) {
       const audio = new Audio(URL.createObjectURL(blob))
       audio.onloadedmetadata = () => isFinite(audio.duration) && setLec({ duration: audio.duration })
       setLec({ transcript: segs.length ? segs : liveToSegments(), status: 'done' })
-      toast('Transcript ready', isReady() ? { action: { label: 'Write study notes', run: () => generate() } } : {})
+      toast('Transcript ready', isReady() ? { action: { label: 'Write notes', run: () => generate() } } : {})
     } catch (e) {
       const fallback = liveToSegments()
       setLec({ status: 'done', transcript: fallback.length ? fallback : lec.transcript })
@@ -277,7 +303,7 @@ export function LectureView({ item }: { item: Item }) {
             { role: 'system', content: SYSTEM },
             {
               role: 'user',
-              content: `Write clear notes for this recording (a class, meeting or conversation) in Markdown with these sections:\n## Summary\n(2–3 sentences)\n## Key points\n(bullets, **bold** important terms or decisions)\n## Details\n(bullets)\n## To do\n(checklist "- [ ] ..." of deadlines and follow-ups actually mentioned; leave the section out if there are none)\nUse only what is in the transcript.\n\n${parts.length > 1 ? 'Digest' : 'Transcript'}:\n${digest.slice(0, 7000)}`,
+              content: `Write clear notes for this recording (a class, meeting or conversation) in Markdown with these sections:\n## Summary\n(2–3 sentences)\n## Key points\n(bullets, **bold** important terms or decisions)\n## Details\n(bullets)\nUse only what is in the transcript.\n\n${parts.length > 1 ? 'Digest' : 'Transcript'}:\n${digest.slice(0, 7000)}`,
             },
           ],
           (txt) => ed?.commands.setContent(head + mdToHtml(txt), { emitUpdate: false }),
@@ -288,6 +314,16 @@ export function LectureView({ item }: { item: Item }) {
       ed?.commands.setContent(html, { emitUpdate: false })
       st.updateItem(item.id, { content: html })
       st.dismiss(`lec:${item.id}`)
+      // Then the assistant looks for tasks and dates the rules missed. Only lines it can trace to the transcript are
+      // kept, and they join the same list to answer. Notes are already saved if this fails.
+      try {
+        setStatus({ text: 'Looking for tasks and dates…' })
+        const answer = await enqueue(() => chat([{ role: 'system', content: SYSTEM }, { role: 'user', content: `${AI_FIND_PROMPT}\n\n${parts.length > 1 ? 'Digest' : 'Transcript'}:\n${digest.slice(0, 7000)}` }], undefined, { temperature: 0.2, maxTokens: 500 }))
+        const cur = useStore.getState().items.find((i) => i.id === item.id)?.lecture ?? lec
+        setLec({ found: mergeFound(cur.found, aiFind(answer, cur.transcript, new Date(item.createdAt))) })
+      } catch (e) {
+        console.warn('Finding tasks failed', e)
+      }
     } catch (e) {
       toastError((e as Error).message)
     } finally {
@@ -313,6 +349,8 @@ export function LectureView({ item }: { item: Item }) {
   }
 
   const seek = (s: number) => {
+    setT(s)
+    requestAnimationFrame(() => document.querySelector('.rc-seg.now')?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
     const a = audioRef.current
     if (a) (a.currentTime = s), a.play()
   }
@@ -437,6 +475,8 @@ export function LectureView({ item }: { item: Item }) {
               )}
             </div>
           )}
+
+          {!recording && !item.deletedAt && <FoundList item={item} onSeek={(s) => (setTab('transcript'), seek(s))} />}
 
           {tab === 'notes' ? (
             <Editor

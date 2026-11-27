@@ -13,6 +13,31 @@ export interface LectureData {
   hasAudio: boolean
   status: 'idle' | 'recording' | 'transcribing' | 'done'
   course?: string
+  /** Tasks and dates found in the transcript, waiting for a yes or no (lib/found.ts). */
+  found?: Found[]
+  /** Which transcript `found` was last read from, so a new transcript is read again. */
+  foundSig?: string
+}
+
+/**
+ * Something said in a recording that looks like a task or a date. It always quotes the line it came from and when
+ * it was said, and it is only offered: nothing is added until someone says yes.
+ */
+export interface Found {
+  id: string
+  kind: 'task' | 'event'
+  title: string
+  /** When it's due (task) or starts (event). */
+  start?: number
+  end?: number
+  allDay?: boolean
+  /** Seconds into the recording, and the words said there. */
+  at: number
+  quote: string
+  state: 'new' | 'added' | 'dismissed'
+  /** The task or event made from it, so Undo can take it back. */
+  madeId?: string
+  by: 'rule' | 'ai'
 }
 
 export interface Item {
@@ -113,6 +138,9 @@ export interface Task {
   /** A few lines of detail, plain text. */
   notes?: string
   docId?: string
+  /** Made from a recording (`docId`): how many seconds in it was said, and the words. */
+  at?: number
+  quote?: string
   createdAt: number
   updatedAt: number
   /** When it was checked off. */

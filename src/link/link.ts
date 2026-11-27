@@ -62,6 +62,9 @@ export interface Rec {
   done?: boolean
   doneAt?: number
   docId?: string
+  /** A task made from a recording: seconds in, and the words said. Phones that don't know these keep the web's. */
+  at?: number
+  quote?: string
 }
 
 type Turn = { role: string; content: string }
@@ -464,7 +467,7 @@ const evRec = (e: CalEvent, updatedAt: number): Rec => ({
 })
 
 const taskRec = (t: Task): Rec => ({
-  id: t.id, kind: 'task', updatedAt: t.updatedAt, title: t.title, start: t.due, allDay: t.allDay, body: t.notes, done: t.done, doneAt: t.doneAt, docId: t.docId,
+  id: t.id, kind: 'task', updatedAt: t.updatedAt, title: t.title, start: t.due, allDay: t.allDay, body: t.notes, done: t.done, doneAt: t.doneAt, docId: t.docId, at: t.at, quote: t.quote,
 })
 
 async function snapshot(room: string): Promise<Rec[]> {
@@ -515,6 +518,11 @@ async function apply(recs: Rec[]) {
         continue
       }
       const t: Task = { id: r.id, title: r.title || '', done: !!r.done, due: r.start ?? undefined, allDay: r.allDay, notes: r.body || undefined, docId: r.docId, doneAt: r.doneAt, createdAt: cur?.createdAt ?? r.updatedAt, updatedAt: r.updatedAt }
+      // Where it was said travels with the task; a phone that doesn't know it sends nothing, so keep ours.
+      const at = r.at ?? (r.docId === cur?.docId ? cur?.at : undefined)
+      const quote = r.quote ?? (r.docId === cur?.docId ? cur?.quote : undefined)
+      if (at !== undefined) t.at = at
+      if (quote) t.quote = quote
       if (i >= 0) tasks[i] = t
       else tasks.push(t)
       known.set(r.id, sig(t))

@@ -59,3 +59,16 @@ export function uploadRecording() {
   }
   input.click()
 }
+
+/** A recording opened at the moment something was said (a task's source): the view jumps there once it's ready. */
+const seekTo = new Map<string, number>()
+export const takeSeekWhenOpened = (id: string) => {
+  const s = seekTo.get(id)
+  seekTo.delete(id)
+  return s
+}
+export function openRecordingAt(id: string, seconds: number) {
+  seekTo.set(id, seconds)
+  useStore.getState().open(id)
+  window.dispatchEvent(new CustomEvent('monolith:seek', { detail: id }))
+}

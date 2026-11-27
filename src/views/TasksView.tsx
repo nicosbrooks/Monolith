@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FileText, ListChecks, Trash2, X } from 'lucide-react'
-import { itemEmoji } from '../lib/util'
+import { ChevronRight, FileText, ListChecks, Mic, Trash2, X } from 'lucide-react'
+import { formatDuration, itemEmoji } from '../lib/util'
+import { openRecordingAt } from '../lib/recordNext'
 import { openDoc } from '../lib/panes'
 import { useMobile, useScrolled } from '../lib/useMobile'
 import { PhoneTitle } from '../components/Phone'
@@ -9,14 +10,23 @@ import { GROUP_LABEL, completeTask, deleteTask, doneTasks, dueLabel, editTask, o
 
 const ORDER: TaskGroup[] = ['overdue', 'today', 'week', 'later', 'someday']
 
-/** The doc a task belongs with, as a small link on its row. Opens beside the page. */
-function DocChip({ id }: { id: string }) {
+/**
+ * The doc a task belongs with, as a small link on its row. Opens beside the page. A task found in a recording names
+ * the moment too, and opens the recording there.
+ */
+function DocChip({ id, at, quote }: { id: string; at?: number; quote?: string }) {
   const item = useStore((s) => s.items.find((i) => i.id === id && !i.deletedAt))
   if (!item) return null
+  const moment = item.kind === 'lecture' && at !== undefined
+  const name = item.title || (item.kind === 'lecture' ? 'Untitled recording' : 'Untitled')
   return (
-    <button className="tk-doc-chip" onClick={(e) => (e.stopPropagation(), openDoc(id, e))} title={`Open ${item.title || 'Untitled'}`}>
-      <span aria-hidden="true">{itemEmoji(item) || <FileText size={12} strokeWidth={1.8} />}</span>
-      <span>{item.title || 'Untitled'}</span>
+    <button
+      className="tk-doc-chip"
+      onClick={(e) => (e.stopPropagation(), moment ? openRecordingAt(id, at) : openDoc(id, e))}
+      title={moment ? `Said at ${formatDuration(at)} in ${name}${quote ? `: “${quote}”` : ''}` : `Open ${name}`}
+    >
+      <span aria-hidden="true">{moment ? <Mic size={12} strokeWidth={1.8} /> : itemEmoji(item) || <FileText size={12} strokeWidth={1.8} />}</span>
+      <span>{name}{moment && ` · ${formatDuration(at)}`}</span>
     </button>
   )
 }
@@ -44,7 +54,7 @@ export function TaskRow({ task, group }: { task: Task; group?: TaskGroup }) {
             <span>{task.title || 'Untitled task'}</span>
           </button>
         )}
-        {task.docId && <DocChip id={task.docId} />}
+        {task.docId && <DocChip id={task.docId} at={task.at} quote={task.quote} />}
         {due && !task.done && <time className={`hm-due ${(group ?? taskGroup(task)) === 'overdue' ? 'late' : ''}`}>{due}</time>}
       </div>
       {editing && onTasks && <TaskEditor task={task} />}
@@ -103,12 +113,18 @@ function TaskEditor({ task }: { task: Task }) {
         {day && <button className="tk-edit-clear" onClick={() => setDue('', '')} title="No due date" aria-label="Clear due date"><X size={13} /></button>}
         <label className="tk-edit-doc">
           <span>Doc</span>
-          <select value={task.docId ?? ''} onChange={(e) => updateTask(task.id, { docId: e.target.value || undefined })}>
+          <select value={task.docId ?? ''} onChange={(e) => updateTask(task.id, { docId: e.target.value || undefined, ...(e.target.value !== task.docId ? { at: undefined, quote: undefined } : {}) })}>
             <option value="">None</option>
             {docs.map((d) => <option key={d.id} value={d.id}>{d.title || 'Untitled'}</option>)}
           </select>
         </label>
       </div>
+      {task.quote && task.docId && task.at !== undefined && (
+        <button className="tk-edit-said" onClick={() => openRecordingAt(task.docId!, task.at!)} title="Open the recording at this moment">
+          <span className="rc-ts">{formatDuration(task.at)}</span>
+          <q>{task.quote}</q>
+        </button>
+      )}
       <textarea className="tk-edit-notes" value={task.notes ?? ''} placeholder="Notes" aria-label="Notes" rows={2} onChange={(e) => updateTask(task.id, { notes: e.target.value || undefined })} />
       <div className="tk-edit-foot">
         <button className="tk-edit-del" onClick={() => deleteTask(task)}><Trash2 size={14} /> Delete</button>

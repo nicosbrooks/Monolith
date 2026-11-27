@@ -558,3 +558,64 @@ test('a workspace of 2,000 docs opens, lists and searches without stalling', asy
   await page.reload()
   await expect(page.locator('.ProseMirror')).toContainText('quokka')
 })
+
+test('a recording offers the tasks and dates said in it, quoted, and a task opens back at that moment', async ({ page }) => {
+  await start(page)
+  await page.waitForTimeout(1200) // let the first save land
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((ok) => { const r = indexedDB.open('keyval-store'); r.onsuccess = () => ok(r.result) })
+    const saved = JSON.parse(await new Promise<string>((ok) => { const r = db.transaction('keyval').objectStore('keyval').get('socratic-v1'); r.onsuccess = () => ok(r.result) }))
+    const now = Date.now()
+    const seg = (start: number, text: string) => ({ start, end: start + 5, text })
+    saved.state.items.push({
+      id: 'rec1', kind: 'lecture', title: 'Bio 101', content: '', folderId: null, parentId: null, pinned: false, tags: [], createdAt: now, updatedAt: now,
+      lecture: { duration: 130, hasAudio: false, status: 'done', transcript: [
+        seg(0, 'Okay everyone, let’s get started with photosynthesis.'),
+        seg(30, 'Remember to read chapter 4 before Thursday.'),
+        seg(70, 'The midterm exam is on December 3rd.'),
+        seg(120, 'Don’t forget to email your lab partner about the report.'),
+      ] },
+    })
+    await new Promise<void>((ok) => { const t = db.transaction('keyval', 'readwrite'); t.objectStore('keyval').put(JSON.stringify(saved), 'socratic-v1'); t.oncomplete = () => ok() })
+  })
+  await page.reload()
+  await page.keyboard.press('Control+k')
+  await page.keyboard.type('Bio 101')
+  await page.locator('[cmdk-item][data-value="item:rec1"]').click()
+
+  // Rules read the transcript as soon as it opens: no model needed. Each row quotes what was said, and when.
+  const list = page.locator('.fd')
+  await expect(list.locator('.fd-head')).toContainText('Found in this recording')
+  await expect(list.locator('.fd-row')).toHaveCount(3)
+  const read = list.locator('.fd-row', { hasText: 'Read chapter 4' })
+  await expect(read.locator('q')).toHaveText('Remember to read chapter 4 before Thursday.')
+  await expect(read.locator('.rc-ts')).toHaveText('0:30')
+  await expect(list.locator('.fd-row', { hasText: /midterm/i }).getByRole('button', { name: 'Add to calendar' })).toBeVisible()
+
+  // Yes makes the task; Undo takes it back and the row returns.
+  await read.getByRole('button', { name: 'Add task' }).click()
+  await expect(list.locator('.fd-row')).toHaveCount(2)
+  await page.locator('.toast').getByRole('button', { name: 'Undo' }).click()
+  await expect(list.locator('.fd-row')).toHaveCount(3)
+  await read.getByRole('button', { name: 'Add task' }).click()
+  // No hides it.
+  await list.locator('.fd-row', { hasText: /lab partner/i }).getByRole('button', { name: 'Dismiss' }).click()
+  await expect(list.locator('.fd-row')).toHaveCount(1)
+
+  // The task names the recording and the moment, and opens the recording there.
+  await place(page, 'Tasks')
+  const chip = page.locator('.hm-task', { hasText: 'Read chapter 4' }).locator('.tk-doc-chip')
+  await expect(chip).toContainText('Bio 101 · 0:30')
+  await chip.click()
+  await expect(page.locator('.rc-seg.now')).toContainText('Remember to read chapter 4')
+
+  // Answers survive a reload, and nothing answered comes back.
+  await page.waitForTimeout(1200)
+  await page.reload()
+  await expect(page.locator('.rl-place').first()).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await expect(page.locator('[cmdk-input]')).toBeFocused()
+  await page.keyboard.type('Bio 101')
+  await page.locator('[cmdk-item][data-value="item:rec1"]').click()
+  await expect(page.locator('.fd .fd-row')).toHaveCount(1)
+})

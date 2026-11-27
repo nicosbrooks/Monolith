@@ -22,6 +22,8 @@ Read these before starting:
 - **Report honestly.** Say what was verified (simulator, browser, tests) and what wasn't. A successful build isn't a verified feature.
 
 ## Product direction
+- **Capture and recall (decided Nov 22 2026; read [PRODUCT.md](PRODUCT.md)).** "Monolith remembers your day, privately." Capture on the phone, extract with sources, then recall with citations. Judge every change by how much it strengthens that loop.
+  - Nothing is being removed. Features are core, supporting, or parked (see PRODUCT.md). Don't spend effort on parked areas (folder/GitHub/Drive storage, extra model engines, the Watch app) unless asked.
 - **The phone is the hub.**
   - The website opens on "Sign in with your phone", a QR pairing (`src/components/SignIn.tsx`). There are no accounts or passwords, and email sign-in was dropped for now.
   - Edits made in the browser while the phone is offline wait, sealed with the pairing key, in the relay's D1 cloud cache: 20 MB per pairing, 30 days. The phone collects them, applies them and acknowledges them, and they're deleted.

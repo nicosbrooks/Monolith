@@ -3824,6 +3824,92 @@ body {
 .rc-cap .interim {
   color: var(--text-3);
 }
+/* Found in this recording: tasks and dates to answer, each quoting what was said. Plain rows, no card. */
+.fd {
+  margin: 22px 0 4px;
+}
+.fd-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 560;
+}
+.fd-head small {
+  color: var(--text-3);
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+.fd-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 -12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+}
+.fd-row:hover {
+  background: var(--card-hover);
+}
+.fd-icon {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 3px;
+  color: var(--text-3);
+}
+.fd-main {
+  flex: 1;
+  min-width: 0;
+}
+.fd-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 14px;
+  font-weight: 520;
+}
+.fd-quote {
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+}
+.fd-quote .rc-ts,
+.tk-edit-said .rc-ts {
+  width: auto;
+  padding-top: 0;
+}
+.fd-quote:hover q,
+.tk-edit-said:hover q {
+  color: var(--text);
+}
+.fd-quote:focus-visible,
+.tk-edit-said:focus-visible {
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.fd-acts {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+@media (max-width: 640px) {
+  .fd-row {
+    flex-wrap: wrap;
+  }
+  .fd-acts {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
 /* Flashcards sit on the popup surface, like any dialog. */
 .modal.rc-cards {
   width: min(560px, calc(100vw - 32px));
@@ -5199,6 +5285,16 @@ body {
 .tk-edit-clear:hover {
   background: var(--raised-fill-2);
   color: var(--text);
+}
+.tk-edit-said {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
 }
 .tk-edit-notes {
   width: 100%;
